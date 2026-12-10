@@ -58,21 +58,21 @@ fun doctorFindings(
         publishableKey.startsWith("st_pub_") -> ok("key.ok", "Publishable key is set")
         publishableKey.startsWith("st_live_") || publishableKey.startsWith("st_test_") -> err(
             "key.secret", "This is a secret key, not the publishable key",
-            "Use the publishable key (st_pub_…) from Dashboard → Get started, and revoke this secret key in Dashboard → Settings → Secret keys: it has been inside your app.",
+            "Use the publishable key (st_pub_…) from step 1 of your developer page, and revoke this secret key in your developer page › Keys: it has been inside your app.",
         )
-        else -> err("key.invalid", "Not a publishable key", "Copy the publishable key (st_pub_…) from Dashboard → Get started.")
+        else -> err("key.invalid", "Not a publishable key", "Copy the publishable key (st_pub_…) from step 1 of your developer page.")
     }
 
     val host = doctorHost(endpoint)
     if (host == null) {
         err(
             "endpoint.invalid", "The endpoint isn't an https link domain",
-            "Set endpoint to your link domain from Dashboard → Get started, e.g. https://<handle>.strait.link.",
+            "Set endpoint to your link domain from step 1 of your developer page, e.g. https://<handle>.strait.link.",
         )
         return out
     }
     if (file?.status == null) {
-        err("host.unreachable", "Can't reach $host", "Check that endpoint is your link domain (Dashboard → Get started) and that this device is online.")
+        err("host.unreachable", "Can't reach $host", "Check that endpoint is your link domain (step 1 of your developer page) and that this device is online.")
         return out
     }
     val ios = platform == "ios"
@@ -82,15 +82,15 @@ fun doctorFindings(
         ?: if (notConfigured(file.status, file.body)) emptyMap() else run {
             err(
                 "host.file_missing", "$host doesn't serve ${doctorFilePath(platform).substringAfterLast('/')}",
-                "Use your Strait link domain as endpoint (Dashboard → Get started); Strait serves this file there.",
+                "Use your Strait link domain as endpoint (step 1 of your developer page); Strait serves this file there.",
             )
             return out
         }
     if (apps.isEmpty()) {
         err(
             "app.none", "No ${if (ios) "iOS" else "Android"} app is set up for $host",
-            "Fill in Dashboard → Apps & stores (${if (ios) "Team ID and bundle ID" else "package name and SHA-256 fingerprint"}), wait a minute, then check again. " +
-                "Already done? Make sure $host is your link domain from Dashboard → Get started.",
+            "Fill in step 2 of your developer page or Settings › Your app and website (${if (ios) "Team ID and bundle ID" else "package name and SHA-256 fingerprint"}), wait a minute, then check again. " +
+                "Already done? Make sure $host is your link domain from step 1 of your developer page.",
         )
         return out
     }
@@ -102,7 +102,7 @@ fun doctorFindings(
     }
     val match = apps.keys.firstOrNull { if (ios) it.endsWith(".$appId") else it == appId }
     if (match == null) {
-        err("app.missing", "$host doesn't list $appId", "Add $appId in Dashboard → Apps & stores (listed now: $listed).")
+        err("app.missing", "$host doesn't list $appId", "Add $appId in step 2 of your developer page or Settings › Your app and website (listed now: $listed).")
         return out
     }
     ok("app.listed", "$host lists $match")
@@ -113,7 +113,7 @@ fun doctorFindings(
         } else {
             err(
                 "cert.missing", "This build's signing certificate isn't listed for $appId",
-                "Add ${mine.joinToString(", ")} in Dashboard → Apps & stores. Debug, release and Play App Signing keys each have their own fingerprint.",
+                "Add ${mine.joinToString(", ")} in step 2 of your developer page or Settings › Your app and website. Debug, release and Play App Signing keys each have their own fingerprint.",
             )
         }
     }

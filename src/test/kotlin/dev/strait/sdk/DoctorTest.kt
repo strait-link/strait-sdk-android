@@ -33,7 +33,7 @@ class DoctorTest {
             assertEquals(
                 DoctorFinding(
                     "key.secret", "error", "This is a secret key, not the publishable key",
-                    "Use the publishable key (st_pub_…) from Dashboard → Get started, and revoke this secret key in Dashboard → Settings → Secret keys: it has been inside your app.",
+                    "Use the publishable key (st_pub_…) from step 1 of your developer page, and revoke this secret key in your developer page › Keys: it has been inside your app.",
                 ),
                 run(key = key).first(),
             )
@@ -43,7 +43,7 @@ class DoctorTest {
     @Test fun invalidKey() {
         for (key in listOf("", "pk_live_x", "ST_PUB_x")) {
             assertEquals(
-                DoctorFinding("key.invalid", "error", "Not a publishable key", "Copy the publishable key (st_pub_…) from Dashboard → Get started."),
+                DoctorFinding("key.invalid", "error", "Not a publishable key", "Copy the publishable key (st_pub_…) from step 1 of your developer page."),
                 run(key = key).first(),
             )
         }
@@ -56,7 +56,7 @@ class DoctorTest {
             assertEquals(
                 DoctorFinding(
                     "endpoint.invalid", "error", "The endpoint isn't an https link domain",
-                    "Set endpoint to your link domain from Dashboard → Get started, e.g. https://<handle>.strait.link.",
+                    "Set endpoint to your link domain from step 1 of your developer page, e.g. https://<handle>.strait.link.",
                 ),
                 fs[1],
             )
@@ -67,7 +67,7 @@ class DoctorTest {
         val fs = run(f = DoctorFile(null, null))
         assertEquals(listOf("key.ok", "host.unreachable"), ids(fs))
         assertEquals(
-            DoctorFinding("host.unreachable", "error", "Can't reach acme.strait.link", "Check that endpoint is your link domain (Dashboard → Get started) and that this device is online."),
+            DoctorFinding("host.unreachable", "error", "Can't reach acme.strait.link", "Check that endpoint is your link domain (step 1 of your developer page) and that this device is online."),
             fs[1],
         )
     }
@@ -79,7 +79,7 @@ class DoctorTest {
             assertEquals(
                 DoctorFinding(
                     "host.file_missing", "error", "acme.strait.link doesn't serve assetlinks.json",
-                    "Use your Strait link domain as endpoint (Dashboard → Get started); Strait serves this file there.",
+                    "Use your Strait link domain as endpoint (step 1 of your developer page); Strait serves this file there.",
                 ),
                 fs[1],
             )
@@ -102,7 +102,7 @@ class DoctorTest {
 
     private val NO_ANDROID_APP = DoctorFinding(
         "app.none", "error", "No Android app is set up for acme.strait.link",
-        "Fill in Dashboard → Apps & stores (package name and SHA-256 fingerprint), wait a minute, then check again. Already done? Make sure acme.strait.link is your link domain from Dashboard → Get started.",
+        "Fill in step 2 of your developer page or Settings › Your app and website (package name and SHA-256 fingerprint), wait a minute, then check again. Already done? Make sure acme.strait.link is your link domain from step 1 of your developer page.",
     )
 
     @Test fun appMissingListsWhatIsThere() {
@@ -111,7 +111,7 @@ class DoctorTest {
         assertEquals(
             DoctorFinding(
                 "app.missing", "error", "acme.strait.link doesn't list com.other.app",
-                "Add com.other.app in Dashboard → Apps & stores (listed now: com.acme.app, com.acme.beta).",
+                "Add com.other.app in step 2 of your developer page or Settings › Your app and website (listed now: com.acme.app, com.acme.beta).",
             ),
             fs[1],
         )
@@ -150,7 +150,7 @@ class DoctorTest {
         assertEquals(
             DoctorFinding(
                 "cert.missing", "error", "This build's signing certificate isn't listed for com.acme.app",
-                "Add $fp2 in Dashboard → Apps & stores. Debug, release and Play App Signing keys each have their own fingerprint.",
+                "Add $fp2 in step 2 of your developer page or Settings › Your app and website. Debug, release and Play App Signing keys each have their own fingerprint.",
             ),
             fs[2],
         )
@@ -175,7 +175,7 @@ class DoctorTest {
         val ok = run(platform = "ios", f = aasa)
         assertEquals(DoctorFinding("app.listed", "ok", "acme.strait.link lists ABCDE12345.com.acme.app", ""), ok[1])
         val miss = run(platform = "ios", appId = "com.other", f = aasa)
-        assertEquals("Add com.other in Dashboard → Apps & stores (listed now: ABCDE12345.com.acme.app, ABCDE12345.com.acme.beta).", miss[1].fix)
+        assertEquals("Add com.other in step 2 of your developer page or Settings › Your app and website (listed now: ABCDE12345.com.acme.app, ABCDE12345.com.acme.beta).", miss[1].fix)
         assertEquals("acme.strait.link doesn't serve apple-app-site-association", run(platform = "ios", f = file)[1].title)
         assertEquals("No iOS app is set up for acme.strait.link", run(platform = "ios", f = DoctorFile(200, """{"applinks":{"details":[]}}"""))[1].title)
     }
@@ -213,7 +213,7 @@ class DoctorTest {
         assertEquals(
             listOf(
                 "[Strait doctor] ok key.ok: Publishable key is set",
-                "[Strait doctor] error app.missing: acme.strait.link doesn't list com.example.notlisted. Fix: Add com.example.notlisted in Dashboard → Apps & stores (listed now: com.acme.app, com.acme.beta).",
+                "[Strait doctor] error app.missing: acme.strait.link doesn't list com.example.notlisted. Fix: Add com.example.notlisted in step 2 of your developer page or Settings › Your app and website (listed now: com.acme.app, com.acme.beta).",
             ),
             out.toString("UTF-8").trim().lines(),
         )
