@@ -58,7 +58,7 @@ fun doctorFindings(
         publishableKey.startsWith("st_pub_") -> ok("key.ok", "Publishable key is set")
         publishableKey.startsWith("st_live_") || publishableKey.startsWith("st_test_") -> err(
             "key.secret", "This is a secret key, not the publishable key",
-            "Use the publishable key (st_pub_…) from step 1 of your developer page, and revoke this secret key in your developer page › Keys: it has been inside your app.",
+            "Use the publishable key (st_pub_…) from step 1 of your developer page, and revoke this secret key in Developer › Keys (sign in to Strait): it has been inside your app.",
         )
         else -> err("key.invalid", "Not a publishable key", "Copy the publishable key (st_pub_…) from step 1 of your developer page.")
     }
