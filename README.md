@@ -490,8 +490,8 @@ Links that carry their own destination still open your screens. A Strait short l
 
 ### Ask first (DPDP / GDPR)
 
-To send nothing at all before the person answers, start with `waitForConsent = true`. Until your app stores an
-answer, Strait is off exactly as after `setEnabled(false)` (also when the storage can't be read). An answer stored
+To keep Strait off until the person answers, start with `waitForConsent = true`. While waiting for consent (no answer
+stored yet), the SDK behaves exactly as when it is off (`setEnabled(false)`, above; also when the storage can't be read). An answer stored
 earlier always wins, so a person who agreed last week is not asked again by the SDK.
 
 ```kotlin
