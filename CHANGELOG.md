@@ -15,6 +15,8 @@
   (`screenNote`; `returnNote` exempt: B28 not on this branch).
   - The note waits behind its open when that open is still queued offline: it is queued after it and sent only
     once the open has left the queue (the engine drops a note that arrives before its open; R1).
+  - It also waits while its open is still being sent: it goes right after the open's 2xx or 4xx answer, and is
+    queued behind the open when that send fails (R1, shared-spec b9ba8a2).
 
 ## 0.10.8 (10 Dec 2026)
 

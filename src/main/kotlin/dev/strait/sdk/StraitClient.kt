@@ -478,11 +478,28 @@ class StraitClient(private val config: StraitConfig) {
                 safely {
                     val rep = putVersions(JSONObject().put("type", "screen").put("openId", note.openId)
                         .put("kind", "screen").put("screen", note.screen).put("platform", config.platform).put("at", now))
-                    if (isEnabled() && !queuedBehindOpen(rep)) report(rep)
+                    // R1 (ADR 0013): its open still being sent: park the note; it goes (or is queued) on the open's answer.
+                    val parked = synchronized(inflight) { inflight.containsKey(note.openId).also { if (it) inflight[note.openId] = rep } }
+                    if (!parked) sendNote(rep)
                 }
             }
         } catch (_: Exception) {
             // never throws
+        }
+    }
+
+    private fun sendNote(rep: JSONObject) { if (isEnabled() && !queuedBehindOpen(rep)) report(rep) }
+
+    /** B29 R1: opens being sent (until answered, or queued on failure), each with the screen note parked on it (or null). */
+    private val inflight = HashMap<String, JSONObject?>()
+
+    /** Run [block] (which reports open [openId]) with the open marked in flight; then send or queue a parked note. */
+    private inline fun <T> sendingOpen(openId: String, block: () -> T): T {
+        synchronized(inflight) { inflight[openId] = null }
+        try {
+            return block()
+        } finally {
+            synchronized(inflight) { inflight.remove(openId) }?.let { safely { sendNote(it) } }
         }
     }
 
@@ -670,14 +687,14 @@ class StraitClient(private val config: StraitConfig) {
             ?: return emit(LinkEvent(id, "direct", LinkRoute.APP_LINK, appState, false, reason = "invalid_url",
                 rawUrl = raw, ms = config.clock() - t0, at = t0))
         val on = isEnabled()
-        if (!c.needsResolve) {
+        if (!c.needsResolve) return sendingOpen(id) {
             if (c.clickId != null && on) noteTap(c.clickId, t0)
             if (on) noteLinkOpen(id, t0) // B29: before the event, so a screenShown from the listener finds it
             val e = emit(LinkEvent(id, "direct", c.route, appState, true, rawUrl = raw, url = c.url, path = c.path,
                 params = c.params, ms = config.clock() - t0, at = t0))
             // Navigation never waits for the report: it is sent after the event.
             if (on) safely { report(openReport(id, c.route, appState, c.url!!, true, firstLaunch, t0, clickId = c.clickId)) }
-            return e
+            e
         }
         // Opted out: ask only where the link goes (/v1/lookup records nothing). Key + host + path, no query;
         // no open report, no tap kept, no retry. An engine without it (404) or no network: "disabled".
@@ -695,10 +712,11 @@ class StraitClient(private val config: StraitConfig) {
                 path = dest.path, params = dest.params, linkId = str(json, "linkId"), ms = config.clock() - t0, at = t0))
         }
         if (!on) return lookupOnly()
-        noteLinkOpen(id, t0)
         // The lookup is also the open report (openId); the engine says whether
         // it recorded it, and anything short of that is retried via /v1/open.
-        return try {
+        return sendingOpen(id) {
+        noteLinkOpen(id, t0)
+        try {
             val body = JSONObject()
                 .put("publishableKey", config.publishableKey)
                 .put("url", reportUrl(raw)) // B18: only host + path (+ utm_source) leave the device
@@ -727,6 +745,7 @@ class StraitClient(private val config: StraitConfig) {
             safely { enqueue(openReport(id, LinkRoute.APP_LINK, appState, raw, false, firstLaunch, t0, reason = "network")) }
             emit(LinkEvent(id, "direct", LinkRoute.APP_LINK, appState, false, reason = "network",
                 rawUrl = raw, ms = config.clock() - t0, at = t0))
+        }
         }
     }
 
