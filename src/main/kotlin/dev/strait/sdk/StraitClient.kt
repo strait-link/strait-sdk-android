@@ -180,6 +180,13 @@ class StraitConfig @JvmOverloads constructor(
      * Same wire rule as [appVersion]; null or unusable = this SDK's version. Apps leave it unset.
      */
     val sdkVersion: String? = null,
+    /**
+     * Ask first (DPDP / GDPR): true = send nothing until the person answers. While no answer is stored the
+     * client is off (as after `setEnabled(false)`; a storage read that fails also counts as off); call
+     * [StraitClient.setEnabled] `true` when they agree, `false` when they refuse. A stored answer always wins.
+     * Default false: no answer means on.
+     */
+    val waitForConsent: Boolean = false,
 )
 
 private const val DEFERRED_FLAG = "strait.deferredChecked"
@@ -451,9 +458,13 @@ class StraitClient(private val config: StraitConfig) {
         synchronized(enabledLock) { userId = if (isEnabled()) field else null }
     }
 
-    /** The opt-out switch's current value (see [setEnabled]). */
+    /** The opt-out switch's current value (see [setEnabled] and [StraitConfig.waitForConsent]). */
     fun isEnabled(): Boolean = enabled ?: synchronized(enabledLock) {
-        enabled ?: (runCatching { config.storage.get(ENABLED_KEY) }.getOrNull() != "0").also { enabled = it }
+        enabled ?: when (runCatching { config.storage.get(ENABLED_KEY) }.getOrNull()) {
+            "0" -> false
+            "1" -> true
+            else -> !config.waitForConsent // no answer (or unreadable): on, unless waiting for consent
+        }.also { enabled = it }
     }
 
     /** Stop handling new URLs and lifecycle changes. Already-emitted events stay replayable. */
