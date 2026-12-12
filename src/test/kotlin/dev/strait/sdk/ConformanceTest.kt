@@ -33,7 +33,27 @@ class ConformanceTest {
         assertEquals(c.getLong("ATTRIBUTION_WINDOW_MS"), ATTRIBUTION_WINDOW_MS)
         assertEquals(c.getInt("INSTALL_REFERRER_MAX"), INSTALL_REFERRER_MAX)
         assertEquals(c.getInt("USER_ID_MAX"), USER_ID_MAX)
-        assertEquals(7, c.length(), "unexpected constants: $c")
+        assertEquals(c.getLong("SCREEN_WINDOW_MS"), SCREEN_WINDOW_MS)
+        // B28 not on this branch: its constants are skipped by name, any other unknown constant still fails.
+        val skipped = setOf("RETURN_DAYS", "DAY_MS")
+        assertEquals(8, c.keySet().count { it !in skipped }, "unexpected constants: $c")
+    }
+
+    @Test
+    fun vectorsVersion() {
+        assertEquals(18, v.getInt("version"))
+    }
+
+    @Test
+    fun screenNoteVectors() {
+        for (c in objects("screenNote")) {
+            val last = c.optJSONObject("last")
+            // A typed client keeps openId as a String and at as a number: anything else reaches screenNote as null.
+            val openId = last?.opt("openId") as? String
+            val at = (last?.opt("at") as? Number)?.toDouble()
+            val want = c.optJSONObject("expected")?.let { ScreenNote(it.getString("openId"), it.getString("screen")) }
+            assertEquals(want, screenNote(c.getString("screen"), openId, at, c.getLong("now")), c.getString("name"))
+        }
     }
 
     @Test
