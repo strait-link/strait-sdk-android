@@ -1,12 +1,14 @@
 package dev.strait.sdk
 
 import org.json.JSONObject
+import org.json.JSONTokener
 
 /*
  * J15 "please update the app" (engine ADR 0240). The workspace sets a minimum app version per OS on the
  * dashboard Apps page; the engine sends it as `appUpdate` on /v1/resolve, /v1/lookup, /v1/match and
  * /v1/referrer. An app older than that does not get the link (it would land on the wrong page):
- * [StraitClient.onUpdateRequired] runs instead, at most once per launch.
+ * [StraitClient.onUpdateRequired] runs instead, for every such link (L43-2). The link is kept for a day and
+ * delivered on the first start after the update (contract B30).
  *
  * Pure JVM like the rest of this SDK: it can't draw. [UpdateSheet] holds the sheet's words and store link;
  * the README's "When the app is too old for a link" has the Dialog your app shows with them.
@@ -78,3 +80,28 @@ internal fun compareVersions(a: String, b: String): Int? {
 /** True only when both versions parse and the app's is lower. Unknown = never too old. */
 internal fun isTooOld(appVersion: String?, minVersion: String): Boolean =
     appVersion != null && compareVersions(appVersion, minVersion) == -1
+
+/** F43-1 (contract B30): a link withheld by the update gate is kept this long (`strait.pendingUpdateLink`). */
+internal const val UPDATE_LINK_TTL_MS: Long = 86_400_000
+
+/**
+ * The kept link to deliver on this start, or null. [stored] = `{"url","at","minVersion"}` as saved by the gate:
+ * due when it parses, `url` is a non-empty string, `at` is a number, `0 <= now - at < UPDATE_LINK_TTL_MS`, and
+ * [appVersion] is at least `minVersion` by the gate's own compare ([compareVersions]).
+ */
+internal fun pendingUpdateLinkDue(stored: String?, appVersion: String?, now: Long): String? {
+    val kept = keptUpdateLink(stored, now) ?: return null
+    val min = kept.second ?: return null
+    val cmp = compareVersions(appVersion ?: return null, min) ?: return null
+    return if (cmp >= 0) kept.first else null
+}
+
+/** The kept link (url, minVersion) when it is valid and inside its day (still too old or not); else null (clear it). */
+internal fun keptUpdateLink(stored: String?, now: Long): Pair<String, String?>? {
+    val v = runCatching { JSONTokener(stored ?: return null).nextValue() }.getOrNull() as? JSONObject ?: return null
+    val url = v.opt("url") as? String
+    val at = v.opt("at") as? Number
+    if (url.isNullOrEmpty() || at == null || !at.toDouble().isFinite()) return null
+    val age = now - at.toDouble()
+    return if (age >= 0 && age < UPDATE_LINK_TTL_MS) url to (v.opt("minVersion") as? String) else null
+}

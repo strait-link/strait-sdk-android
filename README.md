@@ -335,7 +335,7 @@ shows the open reached that screen, not only the app.
 
 On the dashboard Apps page, your developer can set the lowest Android app version that opens your links. When
 someone taps a link in an older version, the SDK does not send that link to `onLink` (the old app would show the
-wrong page). It calls `onUpdateRequired` instead, once per app launch. This needs `appVersion` in your
+wrong page). It calls `onUpdateRequired` instead, for every such link. This needs `appVersion` in your
 `StraitConfig` (step 1); without it every link opens as usual. The SDK compares the numbers at the start of each
 version (`3.9` is older than `3.10`, `4` equals `4.0.0`).
 
@@ -380,6 +380,12 @@ private fun showUpdateSheet(info: AppUpdateInfo) {
 
 "Not now" closes the sheet and the app stays where it is. With no `onUpdateRequired`, nothing is shown (a line in
 Logcat) and the link still is not opened.
+
+**Strait keeps the link for a day.** The SDK saves the link it held back on the device (the newest one wins). When
+the person updates and opens the app within 24 hours, `start(...)` sends that link to `onLink` once, like any link
+open, so the app opens right on the page they tapped. A link older than 24 hours is dropped; if the app is still too
+old, the link waits. Nothing is saved while Strait is switched off or waiting for consent, and `setEnabled(false)`
+deletes it (contract B30).
 
 ### 3. Play Install Referrer (`com.android.installreferrer:installreferrer`)
 
