@@ -488,6 +488,28 @@ real phone.
 If your app asks for consent first (for example under India's DPDP Act or a GDPR consent flow in the EU), call `strait.setEnabled(false)` until the person agrees: Strait then sends no open reports or events, does no install matching, and deletes reports waiting on the device. The choice is kept across launches in your `storage`; `setEnabled(true)` turns it back on (default: on) and `isEnabled()` reads it.
 Links that carry their own destination still open your screens. A Strait short link is looked up through the engine's `/v1/lookup`, which records nothing (no tap, no open, no tap id), so it still opens the right screen; only if that lookup fails (offline) does it come back `matched = false, reason = "disabled"`. Whether you need consent, and for what, is a question for your own legal advice.
 
+### Ask first (DPDP / GDPR)
+
+To keep Strait off until the person answers, start with `waitForConsent = true`. While waiting for consent (no answer
+stored yet), the SDK behaves exactly as when it is off (`setEnabled(false)`, above; also when the storage can't be read). An answer stored
+earlier always wins, so a person who agreed last week is not asked again by the SDK.
+
+```kotlin
+strait = StraitClient(StraitConfig(
+    publishableKey = "st_pub_live_…",
+    endpoint = "https://<your-handle>.strait.link",
+    storage = prefsStore,
+    device = { /* as above */ },
+    waitForConsent = true, // nothing is sent until setEnabled(true)
+))
+
+// Your consent screen:
+onAgree  { strait.setEnabled(true) }  // stored; the first-launch check runs now, so the deferred link still arrives
+onRefuse { strait.setEnabled(false) } // stored; nothing is sent
+```
+
+Without the option (default `false`) nothing changes: no stored answer means on.
+
 ## Lower-level helpers (signature only; the rest internal since 0.8.0)
 
 `computeSignature` / `h32` (the cross-language deferred-match signature). The contract helpers in

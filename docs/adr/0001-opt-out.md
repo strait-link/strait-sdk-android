@@ -61,3 +61,23 @@ the one engine call allowed while off; it bypasses the opt-out gate by name, not
   call fail at the gate and the link came back `reason = "network"`. A failed resolve now re-reads the
   switch and, when off, routes through `/v1/lookup` as an opted-out tap does; nothing is queued. (A reply
   that lands after the switch went off already kept no tap: `noteTap` checks the switch.)
+
+## Amendment 12 Dec 2026: waitForConsent
+Ledger GAP-9 (DPDP / GDPR). Some apps must not send anything before the person answers the consent screen. With
+the switch alone they had to call `setEnabled(false)` before `start()` on every first launch and could not tell
+"never asked" from "said yes".
+
+- New `StraitConfig` option `waitForConsent: Boolean = false` (default false). It only matters while no answer is stored (`strait.enabled`
+  absent): while waiting for consent the SDK behaves exactly as when it is off (`setEnabled(false)`), no more,
+  no less: no recording call, no queue, no tap id kept, `isEnabled()` false, the first-launch check stays due, and a
+  tapped Strait short link still routes through the record-nothing `/v1/lookup`. With the option, an unreadable store also counts as off
+  (the safe side); without it, unreadable stays on as before.
+- A stored answer always wins: `'1'` on, `'0'` off. `setEnabled(true)` stores `'1'` and runs the skipped first-launch
+  check, so the deferred link still arrives; `setEnabled(false)` stores `'0'`. Nothing is stored while waiting.
+- Option off: today's behaviour, byte for byte (regression test).
+- Options considered: do nothing (apps call `setEnabled(false)` before `start()`: works, but an app that forgets
+  sends a first-launch match before the screen shows); a third stored value "pending" (changes the wire of every
+  SDK's storage, no gain). Chosen: one start option, no new storage key, no new dependency.
+- Security lens: data exposure only goes down. The one call still allowed while off is the existing record-nothing
+  `/v1/lookup` for a Strait short link the person taps themselves (Update 5 Nov), unchanged.
+- Same name and behaviour in every Strait SDK (web, React Native, Capacitor, Swift, Android, Flutter, Unity).
