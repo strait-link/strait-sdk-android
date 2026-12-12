@@ -50,14 +50,17 @@ class ScreenShownTest {
         else -> HttpResponse(202, """{"ok":true}""")
     }
 
-    private inner class H(val engine: Engine = Engine(::ok), val storage: MemoryStore = MemoryStore(), wait: Boolean = false) {
+    private inner class H(
+        val engine: Engine = Engine(::ok), val storage: MemoryStore = MemoryStore(), wait: Boolean = false,
+        exec: java.util.concurrent.Executor = java.util.concurrent.Executor { it.run() },
+    ) {
         var t = t0
         val events = mutableListOf<LinkEvent>()
         val client = StraitClient(
             StraitConfig(
                 publishableKey = "st_pub_test_x", endpoint = "https://acme.strait.link", storage = storage,
                 device = { DeviceFields(411, 2.625, "en", "Asia/Kolkata") }, transport = engine, clock = { t },
-                deviceClass = "phone", appVersion = { "2.1.0" }, waitForConsent = wait,
+                deviceClass = "phone", appVersion = { "2.1.0" }, waitForConsent = wait, executor = exec,
             ),
         ).also { c -> c.onLink { events += it } }
         fun queue(): List<JSONObject> = JSONArray(storage.get("strait.pendingOpens") ?: "[]").let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
@@ -201,6 +204,174 @@ class ScreenShownTest {
         b.client.screenShown("ProductScreen") // opting out forgot the open
         assertEquals(emptyList(), b.engine.screens())
         assertTrue("screen" !in (b.storage.get("strait.pendingOpens") ?: "[]"))
+    }
+
+    // --- R1 (ADR 0013 "Never ahead of its open"): the engine drops a note whose open it has not stored.
+
+    private fun H.queuedKinds() = queue().map { it.getString("openId") to it.getString("kind") }
+    private fun Engine.opens() = synchronized(calls) { calls.filter { it.first == "/v1/open" }.map { it.second.getString("openId") to it.second.getString("kind") } }
+    /** The open (not the note) answers 503 while [down] says so; everything else as [ok]. */
+    private fun openDown(down: () -> Boolean) = Engine(::ok).also { e ->
+        e.reply = { p -> if (p == "/v1/open" && down() && synchronized(e.calls) { e.calls.last() }.second.optString("kind") != "screen") HttpResponse(503, "{}") else ok(p) }
+    }
+
+    @Test
+    fun r1aOpenQueuedOfflineTheNoteIsQueuedBehindItNotSent() {
+        val h = H(Engine { p -> if (p == "/v1/open") null else ok(p) })
+        h.client.start(direct)
+        h.client.screenShown("ProductScreen")
+        val id = h.events[0].id
+        assertEquals(emptyList(), h.engine.screens())
+        assertEquals(listOf(id to "direct", id to "screen"), h.queuedKinds())
+    }
+
+    @Test
+    fun r1bEngineBackTheOpenGoesBeforeTheNoteAndBothLeave() {
+        var offline = true
+        val h = H(Engine { p -> if (offline && p == "/v1/open") null else ok(p) })
+        h.client.start(direct)
+        h.client.screenShown("ProductScreen")
+        val before = h.engine.opens().size
+        offline = false
+        h.client.flushOpenReports()
+        val id = h.events[0].id
+        assertEquals(listOf(id to "direct", id to "screen"), h.engine.opens().drop(before))
+        assertEquals(emptyList(), h.queue())
+    }
+
+    @Test
+    fun r1cTheOpenFailsAgainTheNoteIsNotSentAndStays() {
+        var offline = true
+        val e = openDown { true }
+        val inner = e.reply
+        e.reply = { p -> if (offline && p == "/v1/open") null else inner(p) }
+        val h = H(e)
+        h.client.start(direct)
+        h.client.screenShown("ProductScreen")
+        offline = false
+        h.client.flushOpenReports()
+        val id = h.events[0].id
+        assertEquals(emptyList(), h.engine.screens())
+        assertEquals(listOf(id to "direct", id to "screen"), h.queuedKinds())
+    }
+
+    @Test
+    fun r1cANoteSavedAheadOfItsOpenWaitsForIt() {
+        val storage = MemoryStore()
+        val note = JSONObject().put("type", "screen").put("openId", "o-1").put("kind", "screen").put("screen", "ProductScreen").put("platform", "android").put("at", t0)
+        val open = JSONObject().put("openId", "o-1").put("kind", "direct").put("route", "app_link").put("appState", "cold").put("platform", "android").put("matched", true).put("firstLaunch", false).put("at", t0)
+        storage.set("strait.pendingOpens", JSONArray().put(note).put(open).toString())
+        val a = H(openDown { true }, storage)
+        a.client.flushOpenReports()
+        assertEquals(emptyList(), a.engine.screens())
+        assertEquals(listOf("o-1" to "screen", "o-1" to "direct"), a.queuedKinds())
+
+        // The open gets through: it leaves, the note stays one more round, then goes.
+        val b = H(storage = storage)
+        b.client.flushOpenReports()
+        assertEquals(listOf("o-1" to "direct"), b.engine.opens())
+        assertEquals(listOf("o-1" to "screen"), b.queuedKinds())
+        b.client.flushOpenReports()
+        assertEquals(listOf("o-1" to "direct", "o-1" to "screen"), b.engine.opens())
+        assertEquals(emptyList(), b.queue())
+    }
+
+    @Test
+    fun r1dOpenSentFineTheNoteGoesAtOnce() {
+        val h = H()
+        h.client.start(direct)
+        h.client.screenShown("ProductScreen")
+        val id = h.events[0].id
+        assertEquals(listOf(id to "direct", id to "screen"), h.engine.opens())
+        assertEquals(emptyList(), h.queue())
+    }
+
+    @Test
+    fun r1eOffOrPendingWithAnOpenQueuedSendsAndAddsNothing() {
+        val a = H(Engine { p -> if (p == "/v1/open") null else ok(p) })
+        a.client.start(direct)
+        a.client.setEnabled(false)
+        a.client.screenShown("ProductScreen")
+        assertEquals(emptyList(), a.engine.screens())
+        assertEquals(emptyList(), a.queue())
+
+        val b = H(wait = true)
+        b.client.start(direct)
+        b.client.screenShown("ProductScreen")
+        assertEquals(emptyList(), b.engine.screens())
+        assertEquals(emptyList(), b.queue())
+    }
+
+    // --- R1 second pass (ADR 0013): an open still being sent counts as pending until the engine answers.
+
+    /** The engine holds its answer to the first open report (/v1/open or /v1/resolve) until [release]; each job on its own thread. */
+    private inner class Held(url: String = direct) {
+        private val gate = java.util.concurrent.CompletableFuture<Int>()
+        private val first = java.util.concurrent.atomic.AtomicBoolean(true)
+        private val jobs = java.util.concurrent.Phaser(1)
+        private val engine = Engine(::ok).also { e ->
+            e.reply = { p ->
+                val isOpen = (p == "/v1/resolve" || p == "/v1/open") && synchronized(e.calls) { e.calls.last() }.second.optString("kind") != "screen"
+                if (isOpen && first.getAndSet(false)) HttpResponse(gate.get(5, java.util.concurrent.TimeUnit.SECONDS), ok(p)!!.body) else ok(p)
+            }
+        }
+        val h = H(engine, exec = java.util.concurrent.Executor { job -> jobs.register(); Thread { try { job.run() } finally { jobs.arriveAndDeregister() } }.start() })
+        init {
+            h.client.start(url)
+            val until = System.currentTimeMillis() + 5000
+            while (first.get() && System.currentTimeMillis() < until) Thread.sleep(5) // the open is out
+            Thread.sleep(50)
+        }
+        fun release(status: Int) { gate.complete(status); jobs.arriveAndAwaitAdvance() } // and every job done
+        fun calledScreen() { h.client.screenShown("ProductScreen"); Thread.sleep(100) }
+    }
+
+    @Test
+    fun r2aOpenInFlightNoNoteYetThe2xxAnswerReleasesIt() {
+        val x = Held()
+        x.calledScreen()
+        assertEquals(emptyList(), x.h.engine.screens())
+        x.release(202)
+        val id = x.h.events[0].id
+        assertEquals(listOf(id to "direct", id to "screen"), x.h.engine.opens())
+        assertEquals(emptyList(), x.h.queue())
+    }
+
+    @Test
+    fun r2aShortLinkTheNoteWaitsForTheResolve() {
+        val x = Held("https://acme.strait.link/sale")
+        x.calledScreen()
+        assertEquals(emptyList(), x.h.engine.screens())
+        x.release(200)
+        assertEquals(1, x.h.engine.screens().size)
+    }
+
+    @Test
+    fun r2bOpenInFlightFails5xxTheNoteIsQueuedBehindIt() {
+        val x = Held()
+        x.calledScreen()
+        x.release(503)
+        val id = x.h.events[0].id
+        assertEquals(emptyList(), x.h.engine.screens())
+        assertEquals(listOf(id to "direct", id to "screen"), x.h.queuedKinds())
+    }
+
+    @Test
+    fun r2cOpenInFlightAnswered4xxTheNoteGoes() {
+        val x = Held()
+        x.calledScreen()
+        x.release(400)
+        assertEquals(1, x.h.engine.screens().size)
+        assertEquals(emptyList(), x.h.queue())
+    }
+
+    @Test
+    fun r2dAListenerCallingScreenShownDuringTheLinkEventWaitsForTheOpen() {
+        val h = H()
+        h.client.onLink { h.client.screenShown("ProductScreen") } // inline executor: same thread, before the report
+        h.client.start(direct)
+        val id = h.events[0].id
+        assertEquals(listOf(id to "direct", id to "screen"), h.engine.opens())
     }
 
     @Test
