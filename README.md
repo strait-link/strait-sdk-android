@@ -331,6 +331,56 @@ trimmed); any other name sends nothing. The note is sent on the executor; offlin
 like an open report. Nothing while Strait is switched off or waiting for consent. Never throws. The dashboard then
 shows the open reached that screen, not only the app.
 
+### When the app is too old for a link
+
+On the dashboard Apps page, your developer can set the lowest Android app version that opens your links. When
+someone taps a link in an older version, the SDK does not send that link to `onLink` (the old app would show the
+wrong page). It calls `onUpdateRequired` instead, once per app launch. This needs `appVersion` in your
+`StraitConfig` (step 1); without it every link opens as usual. The SDK compares the numbers at the start of each
+version (`3.9` is older than `3.10`, `4` equals `4.0.0`).
+
+This SDK has no Android UI of its own, so show the update sheet from your Activity. `UpdateSheet` holds its
+words and the Google Play link (your app's page when the dashboard has none). Set it before `start(...)` in
+`onCreate`:
+
+```kotlin
+// imports: android.app.Dialog, android.content.Intent, android.net.Uri, android.view.Gravity,
+// android.view.ViewGroup.LayoutParams, android.widget.*, dev.strait.sdk.AppUpdateInfo, dev.strait.sdk.UpdateSheet
+StraitLinks.client.onUpdateRequired { info -> runOnUiThread { showUpdateSheet(info) } }
+
+private fun showUpdateSheet(info: AppUpdateInfo) {
+    if (isFinishing) return
+    val dp = resources.displayMetrics.density
+    val dialog = Dialog(this)
+    val box = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+        setPadding((24 * dp).toInt(), (24 * dp).toInt(), (24 * dp).toInt(), (12 * dp).toInt())
+        addView(ImageView(context).apply { setImageDrawable(packageManager.getApplicationIcon(packageName)) },
+            LinearLayout.LayoutParams((56 * dp).toInt(), (56 * dp).toInt()))
+        addView(TextView(context).apply { text = UpdateSheet.TITLE; textSize = 20f; gravity = Gravity.CENTER })
+        addView(TextView(context).apply { text = UpdateSheet.line(applicationInfo.loadLabel(packageManager).toString()); gravity = Gravity.CENTER })
+        addView(Button(context).apply {
+            text = UpdateSheet.UPDATE
+            setOnClickListener {
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(UpdateSheet.storeUrl(info, packageName)))) }
+                dialog.dismiss()
+            }
+        }, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        addView(Button(context, null, android.R.attr.borderlessButtonStyle).apply {
+            text = UpdateSheet.NOT_NOW
+            setOnClickListener { dialog.dismiss() }
+        })
+    }
+    dialog.setContentView(box)
+    dialog.window?.run { setGravity(Gravity.BOTTOM); setLayout(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT) }
+    dialog.show()
+}
+```
+
+"Not now" closes the sheet and the app stays where it is. With no `onUpdateRequired`, nothing is shown (a line in
+Logcat) and the link still is not opened.
+
 ### 3. Play Install Referrer (`com.android.installreferrer:installreferrer`)
 
 `installReferrer` is called on the executor, so it may block:

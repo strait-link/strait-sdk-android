@@ -224,6 +224,9 @@ class StraitClient(private val config: StraitConfig) {
     private val appVersion: String? by lazy { wireVersion(runCatching { config.appVersion() }.getOrNull()) }
     /** `sdkVersion` on the wire: a wrapper's own name/version, else `android/`[SDK_VERSION] (B25, shared-spec ADR 0007). */
     private val sdkVersion: String = wireVersion(config.sdkVersion) ?: "android/$SDK_VERSION"
+    /** J15: the app's update handler, and whether this launch already asked for an update. */
+    @Volatile private var updateHandler: ((AppUpdateInfo) -> Unit)? = null
+    private val updatePrompted = AtomicBoolean(false)
     /** The jitter source for the queue backoff (C1); tests pin it. */
     internal var random: () -> Double = Math::random
 
@@ -289,6 +292,15 @@ class StraitClient(private val config: StraitConfig) {
         }
         for (e in past) safely { listener(e) }
         return { listeners.remove(listener) }
+    }
+
+    /**
+     * A link needs a newer app (the minimum set on the dashboard Apps page, compared with [StraitConfig.appVersion]):
+     * the link is not sent to [onLink] and this runs instead, at most once per launch, on the executor. Show
+     * the update sheet from here (README "When the app is too old for a link"). null = nothing is shown.
+     */
+    fun onUpdateRequired(handler: ((AppUpdateInfo) -> Unit)?) {
+        updateHandler = handler
     }
 
     /** A link just arrived and is being resolved (for a loading state). Returns an unsubscribe. */
@@ -507,7 +519,19 @@ class StraitClient(private val config: StraitConfig) {
         for (cb in startListeners) safely { cb(s) }
     }
 
-    private fun emit(e: LinkEvent): LinkEvent {
+    private fun emit(e: LinkEvent, reply: JSONObject? = null): LinkEvent {
+        // J15: an app older than the workspace's minimum does not get the link; it is asked to update, once a launch.
+        val rule = if (e.matched) replyAppUpdate(reply, "android") else null
+        val app = appVersion
+        if (rule != null && app != null && isTooOld(app, rule.minVersion)) {
+            if (updatePrompted.compareAndSet(false, true)) {
+                val info = AppUpdateInfo(app, rule.minVersion, rule.storeUrl, e.rawUrl ?: e.url)
+                val hook = updateHandler
+                if (hook != null) safely { hook(info) }
+                else println("[Strait] This link needs app version ${info.minVersion} or newer (this is $app); set onUpdateRequired to show the update sheet.")
+            }
+            return e
+        }
         val targets = synchronized(events) {
             events.add(e)
             listeners.toList()
@@ -676,7 +700,7 @@ class StraitClient(private val config: StraitConfig) {
             val dest = destination(if (matched) str(json, "longUrl") else null)
             return emit(LinkEvent(id, "direct", LinkRoute.APP_LINK, appState, matched,
                 reason = if (matched) null else (str(json, "reason") ?: "disabled"), rawUrl = raw, url = dest.url,
-                path = dest.path, params = dest.params, linkId = str(json, "linkId"), ms = config.clock() - t0, at = t0))
+                path = dest.path, params = dest.params, linkId = str(json, "linkId"), ms = config.clock() - t0, at = t0), json)
         }
         if (!on) return lookupOnly()
         noteLinkOpen(id, t0)
@@ -700,7 +724,7 @@ class StraitClient(private val config: StraitConfig) {
             if (matched) noteTap(replyClickId(json.opt("clickId")), t0)
             val e = emit(LinkEvent(id, "direct", LinkRoute.APP_LINK, appState, matched,
                 reason = reason, rawUrl = raw, url = dest.url, path = dest.path, params = dest.params,
-                linkId = linkId, ms = config.clock() - t0, at = t0))
+                linkId = linkId, ms = config.clock() - t0, at = t0), json)
             if (json.opt("recorded") != true) {
                 safely { report(openReport(id, LinkRoute.APP_LINK, appState, raw, matched, firstLaunch, t0, linkId = linkId, reason = reason)) }
             }
@@ -755,7 +779,7 @@ class StraitClient(private val config: StraitConfig) {
                         return emit(LinkEvent(id, "deferred", LinkRoute.INSTALL_REFERRER, AppStateAtLink.CLOSED, true,
                             url = dest.url, path = dest.path, params = dest.params,
                             linkId = str(json, "linkId") ?: linkId, ms = config.clock() - t0, at = t0,
-                            referralCode = replyReferralCode(json.opt("referralCode")), match = replyMatch(json.opt("match"))))
+                            referralCode = replyReferralCode(json.opt("referralCode")), match = replyMatch(json.opt("match"))), json)
                     }
                 }
             }
@@ -770,7 +794,7 @@ class StraitClient(private val config: StraitConfig) {
                 reason = if (matched) null else "no_match", url = dest.url, path = dest.path, params = dest.params,
                 linkId = str(json, "linkId"), ms = config.clock() - t0, at = t0,
                 referralCode = if (matched) replyReferralCode(json.opt("referralCode")) else null,
-                match = if (matched) replyMatch(json.opt("match")) else null))
+                match = if (matched) replyMatch(json.opt("match")) else null), json)
         } catch (_: Exception) {
             emit(LinkEvent(id, "deferred", LinkRoute.FINGERPRINT, AppStateAtLink.CLOSED, false, reason = "network",
                 ms = config.clock() - t0, at = t0))

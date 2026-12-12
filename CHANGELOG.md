@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- J15 "please update the app" (engine ADR 0240): when the workspace set a minimum Android app version on the
+  dashboard Apps page and `appVersion` is older, a matched link is not sent to `onLink`; `onUpdateRequired { info -> }`
+  runs instead, once per launch. `UpdateSheet` holds the sheet's words and Google Play link (README has the Dialog).
 - New `StraitConfig(waitForConsent = true)` (DPDP / GDPR, ledger GAP-9): until the app stores an answer with
   `setEnabled`, the SDK behaves exactly as when it is off (`setEnabled(false)`: nothing recorded, nothing queued, no tap id kept,
   `isEnabled()` false); with the option, a storage read that fails also counts as off. A stored answer always wins.
