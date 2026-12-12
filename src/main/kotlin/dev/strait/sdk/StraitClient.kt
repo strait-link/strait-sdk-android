@@ -476,8 +476,9 @@ class StraitClient(private val config: StraitConfig) {
             } ?: return
             config.executor.execute {
                 safely {
-                    if (isEnabled()) report(putVersions(JSONObject().put("type", "screen").put("openId", note.openId)
-                        .put("kind", "screen").put("screen", note.screen).put("platform", config.platform).put("at", now)))
+                    val rep = putVersions(JSONObject().put("type", "screen").put("openId", note.openId)
+                        .put("kind", "screen").put("screen", note.screen).put("platform", config.platform).put("at", now))
+                    if (isEnabled() && !queuedBehindOpen(rep)) report(rep)
                 }
             }
         } catch (_: Exception) {
@@ -571,6 +572,17 @@ class StraitClient(private val config: StraitConfig) {
         if (isEnabled()) writeQueue(pruneOpenQueue(readQueue() + report, config.clock()) { it.optLong("at") })
     }
 
+    /** B29 R1: an open report (not a screen note or an event) for this openId. */
+    private fun isOpenOf(q: JSONObject, openId: String) = !q.has("type") && q.optString("openId") == openId
+
+    /** B29 R1: the note's open is still queued (offline): queue the note behind it instead of sending it ahead. */
+    private fun queuedBehindOpen(note: JSONObject): Boolean = synchronized(queueLock) {
+        val q = readQueue()
+        if (q.none { isOpenOf(it, note.optString("openId")) }) return@synchronized false
+        if (isEnabled()) writeQueue(pruneOpenQueue(q + note, config.clock()) { it.optLong("at") })
+        true
+    }
+
     // C1: after a 429/5xx the queue waits retryDelayMs (exponential, jittered, at least the
     // Retry-After) before it sends again; any other answer ends the wait. No answer adds none.
     private val backoffLock = Any()
@@ -612,14 +624,18 @@ class StraitClient(private val config: StraitConfig) {
             synchronized(queueLock) {
                 val queue = pruneOpenQueue(readQueue(), config.clock()) { it.optLong("at") }
                 val keep = ArrayList<JSONObject>()
+                val gone = BooleanArray(queue.size) // sent or ended (4xx): no longer in the queue
                 var stop = false
-                for (rep in queue) {
+                for ((i, rep) in queue.withIndex()) {
                     // Once one gets no answer, a 429 or a 5xx, keep the rest for later.
-                    if (stop) {
+                    // B29 R1: a screen note waits while its open is still in the queue (the engine drops a note ahead of it).
+                    val waits = rep.optString("type") == "screen" &&
+                        queue.indices.any { j -> !gone[j] && isOpenOf(queue[j], rep.optString("openId")) }
+                    if (stop || waits) {
                         keep += rep; continue
                     }
                     stop = shouldRetryReport(sendReport(rep))
-                    if (stop) keep += rep
+                    if (stop) keep += rep else gone[i] = true
                 }
                 writeQueue(keep)
             }

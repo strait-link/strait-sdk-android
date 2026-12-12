@@ -203,6 +203,102 @@ class ScreenShownTest {
         assertTrue("screen" !in (b.storage.get("strait.pendingOpens") ?: "[]"))
     }
 
+    // --- R1 (ADR 0013 "Never ahead of its open"): the engine drops a note whose open it has not stored.
+
+    private fun H.queuedKinds() = queue().map { it.getString("openId") to it.getString("kind") }
+    private fun Engine.opens() = synchronized(calls) { calls.filter { it.first == "/v1/open" }.map { it.second.getString("openId") to it.second.getString("kind") } }
+    /** The open (not the note) answers 503 while [down] says so; everything else as [ok]. */
+    private fun openDown(down: () -> Boolean) = Engine(::ok).also { e ->
+        e.reply = { p -> if (p == "/v1/open" && down() && synchronized(e.calls) { e.calls.last() }.second.optString("kind") != "screen") HttpResponse(503, "{}") else ok(p) }
+    }
+
+    @Test
+    fun r1aOpenQueuedOfflineTheNoteIsQueuedBehindItNotSent() {
+        val h = H(Engine { p -> if (p == "/v1/open") null else ok(p) })
+        h.client.start(direct)
+        h.client.screenShown("ProductScreen")
+        val id = h.events[0].id
+        assertEquals(emptyList(), h.engine.screens())
+        assertEquals(listOf(id to "direct", id to "screen"), h.queuedKinds())
+    }
+
+    @Test
+    fun r1bEngineBackTheOpenGoesBeforeTheNoteAndBothLeave() {
+        var offline = true
+        val h = H(Engine { p -> if (offline && p == "/v1/open") null else ok(p) })
+        h.client.start(direct)
+        h.client.screenShown("ProductScreen")
+        val before = h.engine.opens().size
+        offline = false
+        h.client.flushOpenReports()
+        val id = h.events[0].id
+        assertEquals(listOf(id to "direct", id to "screen"), h.engine.opens().drop(before))
+        assertEquals(emptyList(), h.queue())
+    }
+
+    @Test
+    fun r1cTheOpenFailsAgainTheNoteIsNotSentAndStays() {
+        var offline = true
+        val e = openDown { true }
+        val inner = e.reply
+        e.reply = { p -> if (offline && p == "/v1/open") null else inner(p) }
+        val h = H(e)
+        h.client.start(direct)
+        h.client.screenShown("ProductScreen")
+        offline = false
+        h.client.flushOpenReports()
+        val id = h.events[0].id
+        assertEquals(emptyList(), h.engine.screens())
+        assertEquals(listOf(id to "direct", id to "screen"), h.queuedKinds())
+    }
+
+    @Test
+    fun r1cANoteSavedAheadOfItsOpenWaitsForIt() {
+        val storage = MemoryStore()
+        val note = JSONObject().put("type", "screen").put("openId", "o-1").put("kind", "screen").put("screen", "ProductScreen").put("platform", "android").put("at", t0)
+        val open = JSONObject().put("openId", "o-1").put("kind", "direct").put("route", "app_link").put("appState", "cold").put("platform", "android").put("matched", true).put("firstLaunch", false).put("at", t0)
+        storage.set("strait.pendingOpens", JSONArray().put(note).put(open).toString())
+        val a = H(openDown { true }, storage)
+        a.client.flushOpenReports()
+        assertEquals(emptyList(), a.engine.screens())
+        assertEquals(listOf("o-1" to "screen", "o-1" to "direct"), a.queuedKinds())
+
+        // The open gets through: it leaves, the note stays one more round, then goes.
+        val b = H(storage = storage)
+        b.client.flushOpenReports()
+        assertEquals(listOf("o-1" to "direct"), b.engine.opens())
+        assertEquals(listOf("o-1" to "screen"), b.queuedKinds())
+        b.client.flushOpenReports()
+        assertEquals(listOf("o-1" to "direct", "o-1" to "screen"), b.engine.opens())
+        assertEquals(emptyList(), b.queue())
+    }
+
+    @Test
+    fun r1dOpenSentFineTheNoteGoesAtOnce() {
+        val h = H()
+        h.client.start(direct)
+        h.client.screenShown("ProductScreen")
+        val id = h.events[0].id
+        assertEquals(listOf(id to "direct", id to "screen"), h.engine.opens())
+        assertEquals(emptyList(), h.queue())
+    }
+
+    @Test
+    fun r1eOffOrPendingWithAnOpenQueuedSendsAndAddsNothing() {
+        val a = H(Engine { p -> if (p == "/v1/open") null else ok(p) })
+        a.client.start(direct)
+        a.client.setEnabled(false)
+        a.client.screenShown("ProductScreen")
+        assertEquals(emptyList(), a.engine.screens())
+        assertEquals(emptyList(), a.queue())
+
+        val b = H(wait = true)
+        b.client.start(direct)
+        b.client.screenShown("ProductScreen")
+        assertEquals(emptyList(), b.engine.screens())
+        assertEquals(emptyList(), b.queue())
+    }
+
     @Test
     fun neverThrows() {
         val h = H(Engine { throw IllegalStateException("boom") })
