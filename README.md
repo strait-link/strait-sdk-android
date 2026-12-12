@@ -132,6 +132,7 @@ dependencies { implementation("com.github.strait-link:strait-sdk-android:v0.10.8
 | B18 open reports and the retry queue carry no query or fragment (`reportUrl`: host + path, plus the first `utm_source`); an expired `strait.lastTap` is deleted (`staleTap`) | ✓ | `StraitClient`, `Core.kt`, vectors v6 |
 | B22 old Firebase `*.page.link` links: short link → `/v1/resolve` (engine matches the old host + code); long link `/?link=<url>` → the `link` value is the destination, read on the device, no lookup | ✓ | `Core.kt` (`pageLinkLongLink`, `classifyUrl`), vectors v8 |
 | B27 `setUserId(id)`: in memory only, `userId` + `userIdHashed` on later `/v1/event` bodies (kept by a queued event), never on any other call; emails / phone numbers sent as SHA-256 hex; nothing while off | ✓ | `StraitClient.setUserId`, `userIdField`, vectors v14 |
+| B29 `screenShown(name)`: one `/v1/open {kind: "screen", screen, openId}` note for the last direct or matched deferred open (in memory only), within 30 s (`SCREEN_WINDOW_MS`), names `^[A-Za-z0-9_.:/-]{1,64}$`; queued like an open as its own entry; nothing while off | ✓ | `StraitClient.screenShown`, `screenNote`, vectors v18 |
 | B23 `doctor()` setup check: key, endpoint, the link host's `assetlinks.json` lists the package and this build's signing certificate (`doctorFindings`, ids and wording from shared-spec ADR 0002); one GET, never throws, prints each finding | ✓ | `Doctor.kt`, `StraitClient.doctor` |
 
 Vectors: `src/test/resources/test-vectors.json` (signature) and
@@ -312,6 +313,23 @@ users** (already had the app). The deferred check is only marked done once the
 server answered, so an offline first launch is retried on the next launch.
 `strait.pendingOpenReports()` (count) and `strait.flushOpenReports()` (send
 now) are blocking; call them off the main thread.
+
+### Confirm the screen a link opened
+
+Strait can see that your app received a link, but not which screen your app then showed. Tell it, on the screen
+you opened for the link, within 30 seconds of the open:
+
+```kotlin
+// in the screen your onLink navigation opened, e.g. ProductActivity.onCreate or a Compose LaunchedEffect(Unit)
+strait.screenShown("ProductScreen")
+```
+
+The SDK attaches the name to the last link open it reported (a direct link or a matched install) and sends it
+once (contract B29): a second call for the same open, a call more than 30 s later, or a call with no link open
+sends nothing. A name is 1 to 64 characters of letters, digits and `_ . : / -` (no spaces, nothing else, not
+trimmed); any other name sends nothing. The note is sent on the executor; offline or busy, it is saved and retried
+like an open report. Nothing while Strait is switched off or waiting for consent. Never throws. The dashboard then
+shows the open reached that screen, not only the app.
 
 ### 3. Play Install Referrer (`com.android.installreferrer:installreferrer`)
 

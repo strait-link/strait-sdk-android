@@ -1,5 +1,5 @@
 {
-  "specCommit": "822a0bb",
+  "specCommit": "95c1e78",
   "files": {
     "signature": {
       "path": "src/test/resources/test-vectors.json",
@@ -7,11 +7,12 @@
     },
     "conformance": {
       "path": "src/test/resources/conformance-vectors.json",
-      "sha256": "80b6f6e813a5b38be4902ee9e6c50b771b08549bbfd0589a58557dfe39c84fc0"
+      "sha256": "7e2c75ff20272486119cec3a4d788c95e811294b7c24ae3d9d9aa1c747dfe9d5"
     }
   },
   "conformanceTest": "src/test/kotlin/dev/strait/sdk/ConformanceTest.kt",
   "exempt": {
-    "parseHandoffUrl": "iOS paste handoff only, contract B19"
+    "parseHandoffUrl": "iOS paste handoff only, contract B19",
+    "returnNote": "B28 not on this branch"
   }
 }
