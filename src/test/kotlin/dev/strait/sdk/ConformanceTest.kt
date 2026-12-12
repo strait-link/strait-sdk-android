@@ -34,14 +34,26 @@ class ConformanceTest {
         assertEquals(c.getInt("INSTALL_REFERRER_MAX"), INSTALL_REFERRER_MAX)
         assertEquals(c.getInt("USER_ID_MAX"), USER_ID_MAX)
         assertEquals(c.getLong("SCREEN_WINDOW_MS"), SCREEN_WINDOW_MS)
+        assertEquals(c.getLong("UPDATE_LINK_TTL_MS"), UPDATE_LINK_TTL_MS)
         // B28 not on this branch: its constants are skipped by name, any other unknown constant still fails.
         val skipped = setOf("RETURN_DAYS", "DAY_MS")
-        assertEquals(8, c.keySet().count { it !in skipped }, "unexpected constants: $c")
+        assertEquals(9, c.keySet().count { it !in skipped }, "unexpected constants: $c")
     }
 
     @Test
     fun vectorsVersion() {
-        assertEquals(18, v.getInt("version"))
+        assertEquals(19, v.getInt("version"))
+    }
+
+    /** B30 (shared-spec ADR 0014): the link the update gate kept, due after the update within 24 h. */
+    @Test
+    fun pendingUpdateLinkDueVectors() {
+        for (c in objects("pendingUpdateLinkDue")) {
+            val stored = if (c.isNull("stored")) null else c.getString("stored")
+            val app = if (c.isNull("appVersion")) null else c.getString("appVersion")
+            val want = if (c.isNull("expected")) null else c.getString("expected")
+            assertEquals(want, pendingUpdateLinkDue(stored, app, c.getLong("now")), c.getString("name"))
+        }
     }
 
     @Test
