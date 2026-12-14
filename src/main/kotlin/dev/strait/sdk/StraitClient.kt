@@ -180,6 +180,12 @@ class StraitConfig @JvmOverloads constructor(
      * Same wire rule as [appVersion]; null or unusable = this SDK's version. Apps leave it unset.
      */
     val sdkVersion: String? = null,
+    /**
+     * GAP-16: Meta's install referrer, read once on the install's first launch, off the main thread, and sent with it
+     * so an install from a Facebook / Instagram ad keeps its source (and, with your Install Referrer Decryption Key
+     * saved in Strait, its campaign). Use [metaInstallReferrerReader]. Default: not read.
+     */
+    val metaInstallReferrer: () -> MetaInstallReferrer? = { null },
 )
 
 private const val DEFERRED_FLAG = "strait.deferredChecked"
@@ -721,8 +727,12 @@ class StraitClient(private val config: StraitConfig) {
         announce(LinkStart(id, "deferred", AppStateAtLink.CLOSED, null, t0))
         // B26: the raw Play referrer rides on the calls that record the install, so the install keeps its campaign.
         var installReferrer: String? = null
+        var metaReferrer: JSONObject? = null
         fun tag(body: JSONObject): JSONObject =
-            if (record) putVersions(body.put("openId", id).put("at", t0)).apply { installReferrer?.let { put("installReferrer", it) } }
+            if (record) putVersions(body.put("openId", id).put("at", t0)).apply {
+                installReferrer?.let { put("installReferrer", it) }
+                metaReferrer?.let { put("metaInstallReferrer", it) }
+            }
             else body.put("record", false)
         // No answer, 429 or 5xx = try again next launch (reported as 'network').
         fun answered(path: String, body: JSONObject): JSONObject {
@@ -734,6 +744,8 @@ class StraitClient(private val config: StraitConfig) {
             if (config.platform == "android") {
                 val referrer = try { config.installReferrer() } catch (_: Exception) { null }
                 installReferrer = installReferrerField(referrer)
+                // GAP-16: only on the call that records the install (never on the record:false re-check).
+                if (record) metaReferrer = metaInstallReferrerField(try { config.metaInstallReferrer() } catch (_: Exception) { null })
                 val linkId = parseStraitLink(referrer)
                 if (linkId != null) {
                     val body = JSONObject()
