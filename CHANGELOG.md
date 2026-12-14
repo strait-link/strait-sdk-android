@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `waitForConsent` (contract B31, shared-spec ADR 0015): `StraitConfig(…, waitForConsent = true)` starts the SDK
+  switched off until the app calls `setEnabled(true)` after the person agreed (DPDP / GDPR consent first). Until then no
+  open reports, events or install matching; links still route (short links through `/v1/lookup`, which records
+  nothing) and the first-launch install check waits for the answer. The answer is kept in `storage`. Default `false`
+  (added last, so Java callers of the `@JvmOverloads` constructor keep compiling).
 - "Came back" notes (contract B28, shared-spec ADR 0012): the SDK keeps the tap id of the link that brought the
   install (`strait.installTap`, written once by the install's first open) and sends at most three notes per install,
   ever: on day 1, 7 and 30 after the install, the first time the app starts or comes to the front that day
