@@ -170,4 +170,53 @@ class OptOutTest {
         assertTrue(c.trackEvent("purchase", eventId = "ord_2"))
         assertTrue("/v1/event" in e.calls)
     }
+
+    // B31 (shared-spec ADR 0015): waitForConsent = off until the app says the person agreed.
+    private fun waiting(e: Engine, s: KeyValueStore) = StraitClient(StraitConfig(
+        publishableKey = "st_pub_test_x", endpoint = "https://acme.strait.link", storage = s,
+        device = { DeviceFields(411, 2.625, "en", "Asia/Kolkata") }, transport = e, clock = { t },
+        waitForConsent = true,
+    ))
+
+    @Test
+    fun waitForConsentSendsNothingUntilTheAnswerAndLinksStillRoute() {
+        val e = Engine()
+        val s = MemoryStore()
+        val c = waiting(e, s)
+        val links = mutableListOf<LinkEvent>()
+        c.onLink { links += it }
+        assertFalse(c.isEnabled())
+        c.start(null)
+        c.handleUrl("acme://product/42")
+        assertFalse(c.trackEvent("purchase", eventId = "ord_1"))
+        assertEquals(emptyList(), e.calls)
+        assertTrue(links.any { it.matched && it.rawUrl == "acme://product/42" })
+        assertEquals("", s.get("strait.deferredChecked") ?: "") // the check waits for the answer
+    }
+
+    @Test
+    fun waitForConsentSetEnabledTrueIsTheConsentAndIsKept() {
+        val e = Engine()
+        val s = MemoryStore()
+        val c = waiting(e, s)
+        c.start(null)
+        assertEquals(emptyList(), e.calls)
+        c.setEnabled(true)
+        assertTrue("/v1/match" in e.calls)
+        assertEquals("1", s.get("strait.enabled"))
+        assertTrue(waiting(Engine(), s).isEnabled()) // next launch
+    }
+
+    @Test
+    fun waitForConsentKeepsARefusalAndReadsUnreadableStorageAsOff() {
+        val s = MemoryStore()
+        waiting(Engine(), s).setEnabled(false)
+        assertFalse(waiting(Engine(), s).isEnabled())
+        val broken = object : KeyValueStore {
+            override fun get(key: String): String? = throw IllegalStateException("io")
+            override fun set(key: String, value: String) = throw IllegalStateException("io")
+        }
+        assertFalse(waiting(Engine(), broken).isEnabled())
+        assertTrue(client(Engine(), MemoryStore()).isEnabled()) // without the option: on, as before
+    }
 }
