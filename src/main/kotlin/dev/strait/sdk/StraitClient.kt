@@ -188,6 +188,7 @@ private const val TAP_KEY = "strait.lastTap"
 private const val INSTALL_TIME_KEY = "strait.installTime"
 private const val ENABLED_KEY = "strait.enabled"
 private const val INSTALL_TAP_KEY = "strait.installTap"
+private const val PUSH_TOKEN_KEY = "strait.pushToken"
 
 /**
  * Strait link client (contract B1-B15). Never throws from link handling.
@@ -428,6 +429,8 @@ class StraitClient(private val config: StraitConfig) {
      * resumes, and a first-launch check skipped while off runs now (on the executor).
      */
     fun setEnabled(enabled: Boolean) {
+        // B33: read before the switch flips, so the engine can be asked to forget this phone's push token.
+        val pushed = if (!enabled && isEnabled()) runCatching { config.storage.get(PUSH_TOKEN_KEY) }.getOrNull() else null
         synchronized(enabledLock) {
             this.enabled = enabled
             if (!enabled) userId = null
@@ -435,6 +438,7 @@ class StraitClient(private val config: StraitConfig) {
         runCatching { config.storage.set(ENABLED_KEY, if (enabled) "1" else "0") }
         config.executor.execute {
             if (!enabled) {
+                if (!pushed.isNullOrEmpty()) safely { forgetPushToken(pushed) }
                 // Opting out also deletes what was saved to send later (under the locks, so a write
                 // that began before the switch can't put anything back).
                 safely { synchronized(queueLock) { writeQueue(emptyList()) } }
@@ -460,6 +464,41 @@ class StraitClient(private val config: StraitConfig) {
         val field = userIdField(id)
         // isEnabled() reads the stored switch if not read yet, so a stored "off" wins.
         synchronized(enabledLock) { userId = if (isEnabled()) field else null }
+    }
+
+    /**
+     * Uninstall tracking (contract B33, off until your workspace turns it on): pass your app's FCM registration
+     * token (`FirebaseMessaging.getInstance().token`) every launch and from `FirebaseMessagingService.onNewToken`.
+     * Sent at most once a day or when it changes, with the install's tap, never while off (on the executor).
+     * Strait then sends one silent data message a day: check it with [isUninstallCheck] and show nothing for it.
+     */
+    fun setPushToken(token: String) {
+        val t = token.trim()
+        if (t.isEmpty() || (config.platform != "android" && config.platform != "ios")) return
+        config.executor.execute { safely { sendPushToken(t) } }
+    }
+
+    private fun sendPushToken(token: String) {
+        if (!isEnabled()) return
+        val now = config.clock()
+        val due = pushTokenDue(runCatching { config.storage.get(PUSH_TOKEN_KEY) }.getOrNull(), token, now)
+        if (!due.send) return
+        val body = JSONObject().put("publishableKey", config.publishableKey).put("platform", config.platform).put("token", token)
+        due.previousToken?.let { body.put("previousToken", it) }
+        installTapClickId(runCatching { config.storage.get(INSTALL_TAP_KEY) }.getOrNull())?.let { body.put("clickId", it) }
+        val (res, _) = runCatching { call("POST", "/v1/push-token", putVersions(body)) }.getOrNull() ?: return
+        // Kept only after the engine took it (and only while still on); a failure retries at the next call.
+        if (res.ok && isEnabled()) runCatching { config.storage.set(PUSH_TOKEN_KEY, pushTokenValue(token, now)) }
+    }
+
+    /** B33: switching off asks the engine to delete the push token (once, best effort) and forgets it here. */
+    private fun forgetPushToken(stored: String) {
+        val token = try { JSONObject(stored).opt("token") as? String } catch (_: Exception) { null }
+        if (!token.isNullOrEmpty() && (config.platform == "android" || config.platform == "ios")) {
+            val body = JSONObject().put("publishableKey", config.publishableKey).put("platform", config.platform).put("token", token).put("forget", true)
+            runCatching { call("POST", "/v1/push-token", body, lookupOnly = true) } // records nothing: allowed while off
+        }
+        runCatching { config.storage.set(PUSH_TOKEN_KEY, "") }
     }
 
     /** The opt-out switch's current value (see [setEnabled]). */

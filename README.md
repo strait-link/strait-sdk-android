@@ -470,6 +470,24 @@ real phone.
 If your app asks for consent first (for example under India's DPDP Act or a GDPR consent flow in the EU), call `strait.setEnabled(false)` until the person agrees: Strait then sends no open reports or events, does no install matching, and deletes reports waiting on the device (and the install tap behind the day 1 / 7 / 30 "came back" notes, which then never resume). The choice is kept across launches in your `storage`; `setEnabled(true)` turns it back on (default: on) and `isEnabled()` reads it.
 Links that carry their own destination still open your screens. A Strait short link is looked up through the engine's `/v1/lookup`, which records nothing (no tap, no open, no tap id), so it still opens the right screen; only if that lookup fails (offline) does it come back `matched = false, reason = "disabled"`. Whether you need consent, and for what, is a question for your own legal advice.
 
+## Uninstall tracking (off by default)
+
+Strait can tell you which installs were removed, per link and campaign, through the `app.uninstalled` webhook. It is off until a workspace owner or admin turns it on with your Firebase service account (`PUT /v1/uninstall-tracking`). Then pass the app's FCM token every launch and whenever it changes:
+
+```kotlin
+FirebaseMessaging.getInstance().token.addOnSuccessListener { strait.setPushToken(it) }
+
+class MyMessagingService : FirebaseMessagingService() {
+    override fun onNewToken(token: String) = strait.setPushToken(token)
+    override fun onMessageReceived(m: RemoteMessage) {
+        if (isUninstallCheck(m.data)) return // Strait's daily silent check: show nothing
+        // your own messages
+    }
+}
+```
+
+The SDK sends the token at most once a day (or when it changes) with the install's tap, never while off; `setEnabled(false)` asks Strait to forget it. Strait then sends one data-only message a day at normal priority (data key `strait_uninstall_check`, nothing shown); when Google answers that the app is gone, the webhook goes out. Expect a delay of one to several days: a phone that stays offline is only found when it comes back.
+
 ## Lower-level helpers (signature only; the rest internal since 0.8.0)
 
 `computeSignature` / `h32` (the cross-language deferred-match signature). The contract helpers in
