@@ -255,6 +255,8 @@ object LinkRoute {
     const val CUSTOM_SCHEME = "custom_scheme"
     const val INSTALL_REFERRER = "install_referrer"
     const val FINGERPRINT = "fingerprint"
+    /** The app opened from a push notification that carried the link ([StraitClient.handlePushOpen], B32). */
+    const val PUSH = "push"
 }
 
 /**

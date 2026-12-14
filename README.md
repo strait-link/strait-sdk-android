@@ -295,6 +295,29 @@ server answered, so an offline first launch is retried on the next launch.
 `strait.pendingOpenReports()` (count) and `strait.flushOpenReports()` (send
 now) are blocking; call them off the main thread.
 
+### Opens from push notifications (`handlePushOpen`, contract B32)
+
+Put a Strait link in your push (for example `https://<your-handle>.strait.link/cart?utm_source=push`) and, in the
+Activity the notification opens, hand that link to Strait instead of opening it yourself:
+
+```kotlin
+// The notification's PendingIntent carries the link as an extra, e.g. intent.putExtra("strait_push_link", link).
+override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    intent.getStringExtra("strait_push_link")?.let { strait.handlePushOpen(it, launched = savedInstanceState == null && isTaskRoot) }
+}
+override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    intent.getStringExtra("strait_push_link")?.let { strait.handlePushOpen(it) }
+}
+```
+
+It routes like any link (your `onLink` listener gets it, with `route == LinkRoute.PUSH`), and Strait records the app
+open as a push open joined to the link's tap, so push campaigns show up in your dashboard next to every other link,
+and later `trackEvent` revenue joins that tap. `launched = true` says the tap launched the app (it was closed). Any
+push provider works (FCM, OneSignal, your own): only the link matters. Call it for the notification's link only, not
+`handleUrl` as well, or the open counts twice. Nothing is sent while switched off (the link still routes).
+
 ### 3. Play Install Referrer (`com.android.installreferrer:installreferrer`)
 
 `installReferrer` is called on the executor, so it may block:

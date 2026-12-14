@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `handlePushOpen(url, launched)` (contract B32, shared-spec ADR 0016, engine ADR 0270): call it from the Activity
+  your notification opens, with the push's link. It routes like any link and reports the open with route `push`
+  (`/v1/resolve` for a short link, else `/v1/open`; queued and retried like every open), joined to the link's tap.
+  `LinkRoute.PUSH` is new. Needs an engine with migration 0270 (an older engine records it as `app_link`).
 - "Came back" notes (contract B28, shared-spec ADR 0012): the SDK keeps the tap id of the link that brought the
   install (`strait.installTap`, written once by the install's first open) and sends at most three notes per install,
   ever: on day 1, 7 and 30 after the install, the first time the app starts or comes to the front that day
