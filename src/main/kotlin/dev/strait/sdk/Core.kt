@@ -579,3 +579,34 @@ internal class AppStateTracker {
         return if (away != null && away >= TRANSIENT_PAUSE_MS) AppStateAtLink.BACKGROUND else AppStateAtLink.FOREGROUND
     }
 }
+
+/** B33: storage value of the last push token sent (key `strait.pushToken`). */
+internal fun pushTokenValue(token: String, at: Long): String = org.json.JSONObject().put("token", token).put("at", at).toString()
+
+/** B33: whether a push token is due, and the token it replaces. */
+internal data class PushTokenDue(val send: Boolean, val previousToken: String? = null)
+
+/**
+ * B33: whether [token] should be sent at [now]: it differs from the last one sent, or that send is 24 hours
+ * old or more (at most one request a day keeps the engine's "last seen" fresh).
+ */
+internal fun pushTokenDue(stored: String?, token: String, now: Long): PushTokenDue {
+    val last = if (stored.isNullOrEmpty()) null else try { org.json.JSONObject(stored) } catch (_: Exception) { null }
+    val lastToken = (last?.opt("token") as? String)?.takeIf { it.isNotEmpty() }
+    val at = (last?.opt("at") as? Number)?.toDouble()?.takeIf { it.isFinite() }
+    if (lastToken != token) return PushTokenDue(true, lastToken)
+    return PushTokenDue(at == null || now < at || now - at >= DAY_MS)
+}
+
+/** B33: the install tap's id from `strait.installTap` (B28), or null. */
+internal fun installTapClickId(stored: String?): String? {
+    if (stored.isNullOrEmpty()) return null
+    val id = try { org.json.JSONObject(stored).opt("clickId") as? String } catch (_: Exception) { null } ?: return null
+    return if (CLICK_ID.matches(id)) id.lowercase() else null
+}
+
+/** B33: the data key of the engine's daily silent push (uninstall tracking). */
+const val UNINSTALL_CHECK_KEY = "strait_uninstall_check"
+
+/** B33: true for the daily uninstall-check data message (`RemoteMessage.data`): the app shows nothing for it. */
+fun isUninstallCheck(data: Map<String, *>?): Boolean = data != null && data.containsKey(UNINSTALL_CHECK_KEY)
