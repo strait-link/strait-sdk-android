@@ -264,6 +264,8 @@ sends `sdkVersion` (this SDK's version) and, when you pass `appVersion`, your ap
 
 On Android's first launch the SDK also sends the Play install referrer string as read (`installReferrer`, contract B26) with the call that records the install, so the install keeps its campaign. Strait keeps only `utm_source`, `utm_medium`, `utm_campaign`, `utm_term` and `utm_content`; `gclid` and any other parameter in it are dropped on arrival, never stored or logged. Not sent on the debug re-check, on iPhone, or while switched off.
 
+**Meta ads (optional).** To see installs from Facebook and Instagram ads, add `metaInstallReferrer = metaInstallReferrerReader(applicationContext, "<your Facebook app id>")` to the config and, inside `<manifest>`, `<queries><package android:name="com.facebook.katana" /><package android:name="com.instagram.android" /><package android:name="com.facebook.lite" /></queries>`. On the install's first launch the SDK reads Meta's install referrer and sends it with the install (`metaInstallReferrer`). The encrypted part is opened by Strait's server only if you save your Install Referrer Decryption Key in Strait; it is never opened on the phone.
+
 **"Came back" notes (contract B28).** So the dashboard can show whether the people a campaign brought came back
 (D1 / D7 / D30), the SDK sends at most three tiny notes per install, ever: the first time the app starts or comes to
 the front on day 1, day 7 and day 30 after the install. Each note carries only the install's tap id (Strait's own
