@@ -180,6 +180,12 @@ class StraitConfig @JvmOverloads constructor(
      * Same wire rule as [appVersion]; null or unusable = this SDK's version. Apps leave it unset.
      */
     val sdkVersion: String? = null,
+    /**
+     * Consent first (contract B31, shared-spec ADR 0015): true = no answer stored yet reads as off, so nothing
+     * about the device or the person is sent until the app calls [StraitClient.setEnabled] true after the person
+     * agreed (DPDP / GDPR). The answer is kept in [storage]. Default false: on until setEnabled(false).
+     */
+    val waitForConsent: Boolean = false,
 )
 
 private const val DEFERRED_FLAG = "strait.deferredChecked"
@@ -207,7 +213,7 @@ class StraitClient(private val config: StraitConfig) {
     private val returnLock = Any()
     private val flushing = AtomicBoolean(false)
     @Volatile private var stopped = false
-    /** Opt-out switch, read from storage once; unreadable storage = the default (on). */
+    /** Opt-out switch, read from storage once. Nothing stored (or unreadable) = the default: on, or off until consent (B31). */
     @Volatile private var enabled: Boolean? = null
     private val enabledLock = Any()
     /** B27: the [setUserId] value, in memory only (already hashed when it was an email or phone). Guarded by enabledLock. */
@@ -440,6 +446,7 @@ class StraitClient(private val config: StraitConfig) {
      * link is looked up through /v1/lookup, which records nothing (no tap, no open, no tap id), so it still
      * routes (`reason = "disabled"` only if that lookup fails). Back on: sending
      * resumes, and a first-launch check skipped while off runs now (on the executor).
+     * With [StraitConfig.waitForConsent], setEnabled(true) is the consent call (B31).
      */
     fun setEnabled(enabled: Boolean) {
         synchronized(enabledLock) {
@@ -478,7 +485,8 @@ class StraitClient(private val config: StraitConfig) {
 
     /** The opt-out switch's current value (see [setEnabled]). */
     fun isEnabled(): Boolean = enabled ?: synchronized(enabledLock) {
-        enabled ?: (runCatching { config.storage.get(ENABLED_KEY) }.getOrNull() != "0").also { enabled = it }
+        enabled ?: runCatching { config.storage.get(ENABLED_KEY) }.getOrNull()
+            .let { if (it == null) !config.waitForConsent else it != "0" }.also { enabled = it }
     }
 
     /** Stop handling new URLs and lifecycle changes. Already-emitted events stay replayable. */
