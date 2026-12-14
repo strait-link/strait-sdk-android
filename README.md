@@ -297,6 +297,29 @@ server answered, so an offline first launch is retried on the next launch.
 `strait.pendingOpenReports()` (count) and `strait.flushOpenReports()` (send
 now) are blocking; call them off the main thread.
 
+### Opens from push notifications (`handlePushOpen`, contract B32)
+
+Put a Strait link in your push (for example `https://<your-handle>.strait.link/cart?utm_source=push`) and, in the
+Activity the notification opens, hand that link to Strait instead of opening it yourself:
+
+```kotlin
+// The notification's PendingIntent carries the link as an extra, e.g. intent.putExtra("strait_push_link", link).
+override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    intent.getStringExtra("strait_push_link")?.let { strait.handlePushOpen(it, launched = savedInstanceState == null && isTaskRoot) }
+}
+override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    intent.getStringExtra("strait_push_link")?.let { strait.handlePushOpen(it) }
+}
+```
+
+It routes like any link (your `onLink` listener gets it, with `route == LinkRoute.PUSH`), and Strait records the app
+open as a push open joined to the link's tap, so push campaigns show up in your dashboard next to every other link,
+and later `trackEvent` revenue joins that tap. `launched = true` says the tap launched the app (it was closed). Any
+push provider works (FCM, OneSignal, your own): only the link matters. Call it for the notification's link only, not
+`handleUrl` as well, or the open counts twice. Nothing is sent while switched off (the link still routes).
+
 ### 3. Play Install Referrer (`com.android.installreferrer:installreferrer`)
 
 `installReferrer` is called on the executor, so it may block:
@@ -469,8 +492,34 @@ real phone.
 
 ## User consent / opt-out
 
-If your app asks for consent first (for example under India's DPDP Act or a GDPR consent flow in the EU), call `strait.setEnabled(false)` until the person agrees: Strait then sends no open reports or events, does no install matching, and deletes reports waiting on the device (and the install tap behind the day 1 / 7 / 30 "came back" notes, which then never resume). The choice is kept across launches in your `storage`; `setEnabled(true)` turns it back on (default: on) and `isEnabled()` reads it.
+If your app asks for consent first (for example under India's DPDP Act or a GDPR consent flow in the EU), create the client with `waitForConsent = true` and call `strait.setEnabled(true)` when the person agrees (contract B31):
+
+```kotlin
+val strait = StraitClient(StraitConfig(/* … */ storage = prefsStore, waitForConsent = true))
+strait.start(intent?.dataString)                         // nothing about the device is sent yet
+onConsentAnswer { agreed -> strait.setEnabled(agreed) }  // your consent screen; kept across launches
+```
+
+Until the answer, the SDK behaves exactly as switched off (below), and the first-launch install check waits: `setEnabled(true)` runs it then, so a person who agrees on the first screen still gets the deferred link. The answer is stored, so later launches start with it, and `setEnabled(false)` records a refusal or a withdrawal. Without `waitForConsent` the SDK starts on, and you can call `strait.setEnabled(false)` yourself; while off Strait sends no open reports or events, does no install matching, and deletes reports waiting on the device (and the install tap behind the day 1 / 7 / 30 "came back" notes, which then never resume). The choice is kept across launches in your `storage`; `setEnabled(true)` turns it back on (default: on) and `isEnabled()` reads it.
 Links that carry their own destination still open your screens. A Strait short link is looked up through the engine's `/v1/lookup`, which records nothing (no tap, no open, no tap id), so it still opens the right screen; only if that lookup fails (offline) does it come back `matched = false, reason = "disabled"`. Whether you need consent, and for what, is a question for your own legal advice.
+
+## Uninstall tracking (off by default)
+
+Strait can tell you which installs were removed, per link and campaign, through the `app.uninstalled` webhook. It is off until a workspace owner or admin turns it on with your Firebase service account (`PUT /v1/uninstall-tracking`). Then pass the app's FCM token every launch and whenever it changes:
+
+```kotlin
+FirebaseMessaging.getInstance().token.addOnSuccessListener { strait.setPushToken(it) }
+
+class MyMessagingService : FirebaseMessagingService() {
+    override fun onNewToken(token: String) = strait.setPushToken(token)
+    override fun onMessageReceived(m: RemoteMessage) {
+        if (isUninstallCheck(m.data)) return // Strait's daily silent check: show nothing
+        // your own messages
+    }
+}
+```
+
+The SDK sends the token at most once a day (or when it changes) with the install's tap, never while off; `setEnabled(false)` asks Strait to forget it. Strait then sends one data-only message a day at normal priority (data key `strait_uninstall_check`, nothing shown); when Google answers that the app is gone, the webhook goes out. Expect a delay of one to several days: a phone that stays offline is only found when it comes back.
 
 ## Lower-level helpers (signature only; the rest internal since 0.8.0)
 
