@@ -24,8 +24,8 @@ second intent filter for the custom scheme (https://straitlink.in/docs/sdks/andr
 
 ## Keys (the rule agents get wrong most)
 
-- **Publishable key** `st_pub_live_…` (Dashboard → Get started): goes in the app. It is the only key this SDK takes (`publishableKey`).
-- **Secret key** `st_live_…` (Dashboard → Settings → Secret keys): server only. Never put it in an app: anyone can extract it and change your links.
+- **Publishable key** `st_pub_live_…` (your developer page → Keys): goes in the app. It is the only key this SDK takes (`publishableKey`).
+- **Secret key** `st_live_…` (developer page → Keys): server only. Never put it in an app: anyone can extract it and change your links.
 - Never commit either key's real value to this repo, tests or examples. Use placeholders like `st_pub_live_…`.
 
 ## Stop and ask the human
@@ -33,7 +33,7 @@ second intent filter for the custom scheme (https://straitlink.in/docs/sdks/andr
 These steps need a person with the account. Don't fake them, skip them or invent values; stop and ask.
 
 - **Signup / login:** creating the Strait workspace at https://app.straitlink.in and choosing its handle.
-- **Keys:** the real publishable key (Dashboard → Get started). Never ask for, read or paste the secret key into an app.
+- **Keys:** the real publishable key (your developer page → Keys). Never ask for, read or paste the secret key into an app.
 - **Dashboard app settings:** Android package name and every SHA-256 signing fingerprint (including the Play App
   Signing key from Play Console → App integrity), iPhone Team ID + bundle ID. The link domain's verification files
   are built from these.

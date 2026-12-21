@@ -46,14 +46,14 @@ already ships it. Outside Android, add `org.json:json` yourself.
 
 ## Set it up with one command
 
-The 5-minute path. In your app's folder (Android, Kotlin; Node 18.17 or newer, nothing to install first), with the publishable key from **Dashboard → Get started**:
+The 5-minute path. In your app's folder (Android, Kotlin; Node 18.17 or newer, nothing to install first), with the publishable key from **your developer page → Keys**:
 
 ```sh
 npx @straitlink/cli init --key st_pub_live_… --host <your-handle>.strait.link --dry-run   # show what it will write
 npx @straitlink/cli init --key st_pub_live_… --host <your-handle>.strait.link             # write it
 ```
 
-It finds your app from its files, writes `StraitLinks.kt` next to your app code with your key, link address and an `onLink` handler, and prints what's left for you: the Gradle lines, the intent filters and what to fill in under **Dashboard → Apps & stores**. It never edits your existing files. Then check that your link domain lists your app:
+It finds your app from its files, writes `StraitLinks.kt` next to your app code with your key, link address and an `onLink` handler, and prints what's left for you: the Gradle lines, the intent filters and what to fill in under **step 2 of your developer page**. It never edits your existing files. Then check that your link domain lists your app:
 
 ```sh
 npx @straitlink/cli doctor --host <your-handle>.strait.link --android <your.package>
@@ -72,7 +72,7 @@ curl -s https://<your-handle>.strait.link/v1/resolve -H 'Content-Type: applicati
   -d '{"publishableKey":"st_pub_live_…","url":"https://<your-handle>.strait.link/summer","platform":"android"}'
 ```
 
-**You should see:** `{"matched":true,"longUrl":"https://shop.example.com/product/42",…}`. The key comes from **Dashboard → Get started** and is safe in apps. `"reason":"not_found"` means the key is from another workspace or the path is wrong. The check counts as one tap in **Dashboard → Analytics**.
+**You should see:** `{"matched":true,"longUrl":"https://shop.example.com/product/42",…}`. The key comes from **your developer page → Keys** and is safe in apps. `"reason":"not_found"` means the key is from another workspace or the path is wrong. The check counts as one tap in **Dashboard → Analytics**.
 
 **3. Wire it.** Create one `StraitClient` in your `Application` and feed it links from your `Activity`, as in [Android integration](#android-integration). The [Android guide](https://straitlink.in/docs/sdks/android/) has the intent filters and an `adb` command that brings your app to the front.
 
@@ -84,7 +84,7 @@ curl -s https://<your-handle>.strait.link/v1/resolve -H 'Content-Type: applicati
 | Deferred links through the install | ● Live | Play Install Referrer first, then a fingerprint match. |
 | Open reporting, analytics events, app-state labels | ◐ Beta | Every link open recorded once, with an offline retry queue. |
 | Store sheet: Google Play inside your app | New | Keeps the deep link through the install. |
-| iPhone install matching | Opt-in | Off until you choose it; proven on iPhone simulators, the real-iPhone run waits on our App Store listing. In the iOS and cross-platform SDKs, not this package. Your choice in Dashboard → Settings → iPhone installs: device matching, paste handoff, both or neither, read from Strait at runtime. Device matching is off by default. iPhone matches are labelled Estimated until measured. |
+| iPhone install matching | Opt-in | Off until you choose it; proven on iPhone simulators, the real-iPhone run waits on our App Store listing. In the iOS and cross-platform SDKs, not this package. Your choice in your developer page → Health: device matching, paste handoff, both or neither, read from Strait at runtime. Device matching is off by default. iPhone matches are labelled Estimated until measured. |
 | Published on Maven Central | – Not yet | JitPack builds it from this repo's version tags. |
 
 ● Live · ◐ Beta · ○ Planned · – Not yet · Opt-in: off until you switch it on · New: recently shipped. The same words as the [platform status](https://straitlink.in/platform-status/) page.
@@ -156,7 +156,7 @@ class App : Application() {
         super.onCreate()
         val prefs = getSharedPreferences("strait", MODE_PRIVATE)
         strait = StraitClient(StraitConfig(
-            publishableKey = "st_pub_live_…",                       // Dashboard → Get started
+            publishableKey = "st_pub_live_…",                       // your developer page → Keys
             endpoint = "https://<your-handle>.strait.link",
             linkHosts = listOf("https://go.yourbrand.com"),          // custom short-link domains (coming soon)
             storage = object : KeyValueStore {
@@ -396,13 +396,13 @@ HTTP defaults to `UrlConnectionTransport` (`HttpURLConnection`). To use OkHttp,
 implement `HttpTransport`: throw on network failure and return every HTTP
 status as an `HttpResponse`.
 
-**Publishable key:** Dashboard → Get started → Publishable key (`st_pub_live_…`).
+**Publishable key:** Your developer page → Keys → Your app key (`st_pub_live_…`).
 It's safe to include in your app. Never put your secret key (`st_live_…`) in an app.
 
 ### Check your setup (doctor)
 
 Most "the link opens the browser, not my app" problems are setup: the package or this build's signing
-certificate isn't listed in Dashboard → Apps & stores, or a secret key is in the app. `doctor()` checks your
+certificate isn't listed in step 2 of your developer page, or a secret key is in the app. `doctor()` checks your
 key, your endpoint and your link host's `/.well-known/assetlinks.json` against this app (contract B23). It
 makes one GET, never throws and prints each finding (logcat tag `System.out`), the same line as every Strait
 SDK. Call it off the main thread, in debug builds only.
@@ -544,10 +544,10 @@ App Link on your Strait host), shows the deferred link after an install and logs
 builds the SDK from this repo's source, and CI builds it on every pull request.
 
 1. `cp examples/android/strait.example.properties examples/android/strait.properties` and set your
-   publishable key (`st_pub_…`, Dashboard → Get started; the file is git-ignored) and `STRAIT_ENDPOINT`,
+   publishable key (`st_pub_…`, your developer page → Keys; the file is git-ignored) and `STRAIT_ENDPOINT`,
    your link domain (`https://<handle>.strait.link`); the App Links host in the manifest follows it. For
    the App Link to open the app, add `com.straitlink.example` and your debug key's SHA-256 in
-   **Dashboard → Apps & stores**.
+   **step 2 of your developer page**.
 2. `./gradlew -p examples/android installDebug` from the repo root, with a phone or emulator attached
    (JDK 17+, Android SDK).
 3. `adb shell am start -a android.intent.action.VIEW -d "straitsample://product/42"` shows the link on screen.
