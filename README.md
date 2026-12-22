@@ -27,7 +27,7 @@ A tap opens the exact screen, and every link open and install is recorded in you
   <a href="#docs-and-support">Talk to the Strait team</a>
 </p>
 
-`strait-sdk-android` (Kotlin) · v0.10.7
+`strait-sdk-android` (Kotlin) · v0.10.8
 
 Deep linking for native Android, part of [Strait](https://straitlink.in). It covers direct links
 (verified App Links and custom-scheme hand-offs), deferred links (Play Install
@@ -101,7 +101,7 @@ dependencyResolutionManagement {
 }
 
 // app/build.gradle.kts
-dependencies { implementation("com.github.strait-link:strait-sdk-android:v0.10.7") }
+dependencies { implementation("com.github.strait-link:strait-sdk-android:v0.10.8") }
 ```
 <!-- /brand:install -->
 
@@ -219,16 +219,32 @@ extra: keep the Strait prefs file (`strait` above) out of backups:
 This uses `ComponentActivity`, which new Android Studio projects already have. If yours doesn't, add
 `implementation("androidx.activity:activity:1.9.3")`. Already on `AppCompatActivity`? Keep it: it works the same.
 
+Give the activity `android:launchMode="singleTask"` in `AndroidManifest.xml`. Without it, a link tapped while the
+app is open starts a second copy of your screen on top of the first, and `onNewIntent` never runs:
+
+```xml
+<activity android:name=".MainActivity" android:launchMode="singleTask" android:exported="true">
+```
+
 ```kotlin
 import androidx.activity.ComponentActivity
 
 class MainActivity : ComponentActivity() {
     private val strait get() = (application as App).strait
+    private val stops = mutableListOf<() -> Unit>()
+    private var lastLinkId: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        strait.onLinkStart { runOnUiThread { showOpeningLink() } }
-        strait.onLink { e -> runOnUiThread { if (e.matched) navigate(e.path, e.params) else hideOpeningLink() } }
+        lastLinkId = savedInstanceState?.getString("strait.lastLinkId")
+        stops += strait.onLinkStart { runOnUiThread { showOpeningLink() } }
+        stops += strait.onLink { e ->
+            // onLink replays past events to a new subscriber: after a rotation this activity sees the
+            // last link again. Skip an id it already handled.
+            if (e.id == lastLinkId) return@onLink
+            lastLinkId = e.id
+            runOnUiThread { if (e.matched) navigate(e.path, e.params) else hideOpeningLink() }
+        }
         // Launched from closed: the intent's URL (or null). Runs the deferred check once per install.
         if (savedInstanceState == null) strait.start(intent?.dataString)
     }
@@ -236,6 +252,17 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         intent.dataString?.let(strait::handleUrl)   // app was running: background / foreground
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("strait.lastLinkId", lastLinkId)
+    }
+
+    override fun onDestroy() {
+        stops.forEach { it() }   // unsubscribe: the client lives in Application, this activity doesn't
+        stops.clear()
+        super.onDestroy()
     }
 }
 ```
@@ -432,7 +459,7 @@ You should see (all set up):
 
 `report.ok` is false when any finding is an `error`; each one's `fix` says what to change, e.g.
 `[Strait doctor] error cert.missing: This build's signing certificate isn't listed for com.yourcompany.app.
-Fix: Add FA:C6:… in Dashboard → Apps & stores. Debug, release and Play App Signing keys each have their own
+Fix: Add FA:C6:… in step 2 of your developer page or Settings › Your app and website. Debug, release and Play App Signing keys each have their own
 fingerprint.` Intent filters stay with the free web checker and the docs: the SDK can't see them.
 `doctorFindings(...)` is the same check as a pure function over a file you fetched yourself.
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.8 (22 Dec 2026)
 
 - Docs: iPhone install matching is live (proven on a real iPhone 13, iOS 26.1, 22 Dec 2026) and stays off by
   default until the workspace owner switches it on. The README and AGENTS.md no longer call it opt-in or say the
@@ -25,7 +25,14 @@
   (`POST /v1/open {kind: "return", day, clickId, openId: "r<day>-<tap id>"}`, saved and retried like an open report).
   No new identifier. Nothing while switched off; `setEnabled(false)` also deletes the install tap.
   Feeds the dashboard's Came back D1 / D7 / D30 columns. Conformance vectors v17 (`returnNote`).
-  **Not released yet:** waits for the privacy wording OK.
+- `doctor()` fixes point where a developer can act, in the V13 dashboard's words (shared-spec ADR 0002 amendment,
+  10 Dec 2026): app IDs and fingerprints → "step 2 of your developer page or Settings › Your app and website"; the
+  publishable key and link domain → "step 1 of your developer page"; a secret key in the app → revoke it in "Developer ›
+  Keys (sign in to Strait)". No retired screen names (Get started, Apps & stores, Secret keys). Same wording in every
+  Strait SDK and the CLI; doctor vectors regenerated (byte-identical copies).
+- README: the main activity needs `android:launchMode="singleTask"` (a link tapped while the app is open otherwise
+  starts a second copy), and the `MainActivity` example unsubscribes `onLink` / `onLinkStart` in `onDestroy` and
+  skips an id it already handled (`onLink` replays the last event after a rotation).
 
 ## 0.10.7 (10 Nov 2026)
 
