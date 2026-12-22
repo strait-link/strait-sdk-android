@@ -27,7 +27,7 @@ A tap opens the exact screen, and every link open and install is recorded in you
   <a href="#docs-and-support">Talk to the Strait team</a>
 </p>
 
-`strait-sdk-android` (Kotlin) · v0.10.8
+`strait-sdk-android` (Kotlin) · v0.10.9
 
 Deep linking for native Android, part of [Strait](https://straitlink.in). It covers direct links
 (verified App Links and custom-scheme hand-offs), deferred links (Play Install
@@ -101,7 +101,7 @@ dependencyResolutionManagement {
 }
 
 // app/build.gradle.kts
-dependencies { implementation("com.github.strait-link:strait-sdk-android:v0.10.8") }
+dependencies { implementation("com.github.strait-link:strait-sdk-android:v0.10.9") }
 ```
 <!-- /brand:install -->
 
@@ -133,6 +133,7 @@ dependencies { implementation("com.github.strait-link:strait-sdk-android:v0.10.8
 | B22 old Firebase `*.page.link` links: short link → `/v1/resolve` (engine matches the old host + code); long link `/?link=<url>` → the `link` value is the destination, read on the device, no lookup | ✓ | `Core.kt` (`pageLinkLongLink`, `classifyUrl`), vectors v8 |
 | B27 `setUserId(id)`: in memory only, `userId` + `userIdHashed` on later `/v1/event` bodies (kept by a queued event), never on any other call; emails / phone numbers sent as SHA-256 hex; nothing while off | ✓ | `StraitClient.setUserId`, `userIdField`, vectors v14 |
 | B28 "came back" notes: the install's first open keeps its tap id once (`strait.installTap`, cleared at a first launch and by `setEnabled(false)`); on day 1, 7 and 30 the first start / foreground sends `/v1/open {kind:"return", day, clickId, openId:"r<day>-<tap id>"}` (marked sent first, queued like an open); nothing while off | ✓ | `StraitClient.checkReturn`, `returnNote`, vectors v17 |
+| B29 `screenShown(name)`: one `/v1/open {kind: "screen", screen, openId}` note for the last direct or matched deferred open (in memory only), within 30 s (`SCREEN_WINDOW_MS`), names `^[A-Za-z0-9_.:/-]{1,64}$`; queued like an open as its own entry; nothing while off | ✓ | `StraitClient.screenShown`, `screenNote`, vectors v18 |
 | B23 `doctor()` setup check: key, endpoint, the link host's `assetlinks.json` lists the package and this build's signing certificate (`doctorFindings`, ids and wording from shared-spec ADR 0002); one GET, never throws, prints each finding | ✓ | `Doctor.kt`, `StraitClient.doctor` |
 
 Vectors: `src/test/resources/test-vectors.json` (signature) and
@@ -346,6 +347,80 @@ open as a push open joined to the link's tap, so push campaigns show up in your 
 and later `trackEvent` revenue joins that tap. `launched = true` says the tap launched the app (it was closed). Any
 push provider works (FCM, OneSignal, your own): only the link matters. Call it for the notification's link only, not
 `handleUrl` as well, or the open counts twice. Nothing is sent while switched off (the link still routes).
+
+### Confirm the screen a link opened
+
+Strait can see that your app received a link, but not which screen your app then showed. Tell it, on the screen
+you opened for the link, within 30 seconds of the open:
+
+```kotlin
+// in the screen your onLink navigation opened, e.g. ProductActivity.onCreate or a Compose LaunchedEffect(Unit)
+strait.screenShown("ProductScreen")
+```
+
+The SDK attaches the name to the last link open it reported (a direct link or a matched install) and sends it
+once (contract B29): a second call for the same open, a call more than 30 s later, or a call with no link open
+sends nothing. A name is 1 to 64 characters of letters, digits and `_ . : / -` (no spaces, nothing else, not
+trimmed); any other name sends nothing. The note is sent on the executor; offline or busy, it is saved and retried
+like an open report, and it waits behind its open when that open is still queued offline, and also waits while
+its open is still being sent, so it never reaches the engine first. Nothing while Strait is switched off or waiting for consent. Never throws. The dashboard then
+shows the open reached that screen, not only the app.
+
+### When the app is too old for a link
+
+On the dashboard Apps page, your developer can set the lowest Android app version that opens your links. When
+someone taps a link in an older version, the SDK does not send that link to `onLink` (the old app would show the
+wrong page). It calls `onUpdateRequired` instead, for every such link. This needs `appVersion` in your
+`StraitConfig` (step 1); without it every link opens as usual. The SDK compares the numbers at the start of each
+version (`3.9` is older than `3.10`, `4` equals `4.0.0`).
+
+This SDK has no Android UI of its own, so show the update sheet from your Activity. `UpdateSheet` holds its
+words and the Google Play link (your app's page when the dashboard has none). Set it before `start(...)` in
+`onCreate`:
+
+```kotlin
+// imports: android.app.Dialog, android.content.Intent, android.net.Uri, android.view.Gravity,
+// android.view.ViewGroup.LayoutParams, android.widget.*, dev.strait.sdk.AppUpdateInfo, dev.strait.sdk.UpdateSheet
+StraitLinks.client.onUpdateRequired { info -> runOnUiThread { showUpdateSheet(info) } }
+
+private fun showUpdateSheet(info: AppUpdateInfo) {
+    if (isFinishing) return
+    val dp = resources.displayMetrics.density
+    val dialog = Dialog(this)
+    val box = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+        setPadding((24 * dp).toInt(), (24 * dp).toInt(), (24 * dp).toInt(), (12 * dp).toInt())
+        addView(ImageView(context).apply { setImageDrawable(packageManager.getApplicationIcon(packageName)) },
+            LinearLayout.LayoutParams((56 * dp).toInt(), (56 * dp).toInt()))
+        addView(TextView(context).apply { text = UpdateSheet.TITLE; textSize = 20f; gravity = Gravity.CENTER })
+        addView(TextView(context).apply { text = UpdateSheet.line(applicationInfo.loadLabel(packageManager).toString()); gravity = Gravity.CENTER })
+        addView(Button(context).apply {
+            text = UpdateSheet.UPDATE
+            setOnClickListener {
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(UpdateSheet.storeUrl(info, packageName)))) }
+                dialog.dismiss()
+            }
+        }, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        addView(Button(context, null, android.R.attr.borderlessButtonStyle).apply {
+            text = UpdateSheet.NOT_NOW
+            setOnClickListener { dialog.dismiss() }
+        })
+    }
+    dialog.setContentView(box)
+    dialog.window?.run { setGravity(Gravity.BOTTOM); setLayout(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT) }
+    dialog.show()
+}
+```
+
+"Not now" closes the sheet and the app stays where it is. With no `onUpdateRequired`, nothing is shown (a line in
+Logcat) and the link still is not opened.
+
+**Strait keeps the link for a day.** The SDK saves the link it held back on the device (the newest one wins). When
+the person updates and opens the app within 24 hours, `start(...)` sends that link to `onLink` once, like any link
+open, so the app opens right on the page they tapped. A link older than 24 hours is dropped; if the app is still too
+old, the link waits. Nothing is saved while Strait is switched off or waiting for consent, and `setEnabled(false)`
+deletes it (contract B30).
 
 ### 3. Play Install Referrer (`com.android.installreferrer:installreferrer`)
 

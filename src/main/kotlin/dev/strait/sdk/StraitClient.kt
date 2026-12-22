@@ -201,6 +201,8 @@ private const val INSTALL_TIME_KEY = "strait.installTime"
 private const val ENABLED_KEY = "strait.enabled"
 private const val INSTALL_TAP_KEY = "strait.installTap"
 private const val PUSH_TOKEN_KEY = "strait.pushToken"
+/** F43-1 (B30): the link the update gate withheld, `{"url","at","minVersion"}`, delivered after the update (24 h). */
+private const val UPDATE_LINK_KEY = "strait.pendingUpdateLink"
 
 /**
  * Strait link client (contract B1-B15). Never throws from link handling.
@@ -218,6 +220,8 @@ class StraitClient(private val config: StraitConfig) {
     private val tapLock = Any()
     /** B28: one "came back" check at a time. */
     private val returnLock = Any()
+    /** Serialises writes of `strait.pendingUpdateLink` (F43-1, B30). */
+    private val updateLinkLock = Any()
     private val flushing = AtomicBoolean(false)
     @Volatile private var stopped = false
     /** Opt-out switch, read from storage once. Nothing stored (or unreadable) = the default: on, or off until consent (B31). */
@@ -225,12 +229,17 @@ class StraitClient(private val config: StraitConfig) {
     private val enabledLock = Any()
     /** B27: the [setUserId] value, in memory only (already hashed when it was an email or phone). Guarded by enabledLock. */
     @Volatile private var userId: UserIdField? = null
+    /** B29: the last link open reported (direct, or the install's matched deferred open), in memory only. Guarded by enabledLock. */
+    private var lastLinkOpen: Pair<String, Long>? = null
     /** The first-launch check was skipped because the SDK was off: setEnabled(true) runs it. */
     private val deferredDue = AtomicBoolean(false)
     /** [StraitConfig.appVersion], read once (on the executor, at the first recorded open). */
     private val appVersion: String? by lazy { wireVersion(runCatching { config.appVersion() }.getOrNull()) }
     /** `sdkVersion` on the wire: a wrapper's own name/version, else `android/`[SDK_VERSION] (B25, shared-spec ADR 0007). */
     private val sdkVersion: String = wireVersion(config.sdkVersion) ?: "android/$SDK_VERSION"
+    /** J15: the app's update handler, and whether this launch already asked for an update. */
+    @Volatile private var updateHandler: ((AppUpdateInfo) -> Unit)? = null
+    private val updatePrompted = AtomicBoolean(false)
     /** The jitter source for the queue backoff (C1); tests pin it. */
     internal var random: () -> Double = Math::random
 
@@ -256,6 +265,9 @@ class StraitClient(private val config: StraitConfig) {
                 val firstLaunch = s.firstLaunch
                 // B28: a new install (or a restored backup of another one) starts without an install tap.
                 if (firstLaunch) synchronized(tapLock) { runCatching { config.storage.set(INSTALL_TAP_KEY, "") } }
+                // F43-1 (B30): the link the update gate kept, once the app is new enough (within 24 h). Cleared
+                // first (a failed clear delivers nothing): one delivery ever. Then the launch link as usual.
+                takeKeptUpdateLink()?.let { safely { resolveDirect(it, AppStateAtLink.CLOSED) } }
                 if (initial != null) {
                     // Opened by a link on first launch = the user's intent right now: no
                     // deferred check, but this open still counts as the install's first.
@@ -316,6 +328,16 @@ class StraitClient(private val config: StraitConfig) {
         }
         for (e in past) safely { listener(e) }
         return { listeners.remove(listener) }
+    }
+
+    /**
+     * A link needs a newer app (the minimum set on the dashboard Apps page, compared with [StraitConfig.appVersion]):
+     * the link is not sent to [onLink] and this runs instead, for every such link, on the executor. Show
+     * the update sheet from here (README "When the app is too old for a link"). null = nothing is shown. The link
+     * is kept for a day and delivered on the first [start] after the update (contract B30).
+     */
+    fun onUpdateRequired(handler: ((AppUpdateInfo) -> Unit)?) {
+        updateHandler = handler
     }
 
     /** A link just arrived and is being resolved (for a loading state). Returns an unsubscribe. */
@@ -460,7 +482,7 @@ class StraitClient(private val config: StraitConfig) {
         val pushed = if (!enabled && isEnabled()) runCatching { config.storage.get(PUSH_TOKEN_KEY) }.getOrNull() else null
         synchronized(enabledLock) {
             this.enabled = enabled
-            if (!enabled) userId = null
+            if (!enabled) { userId = null; lastLinkOpen = null }
         }
         runCatching { config.storage.set(ENABLED_KEY, if (enabled) "1" else "0") }
         config.executor.execute {
@@ -472,6 +494,7 @@ class StraitClient(private val config: StraitConfig) {
                 safely { synchronized(tapLock) { runCatching { config.storage.set(TAP_KEY, "") } } }
                 // B28: an install that opted out never sends a "came back" note again.
                 safely { synchronized(tapLock) { runCatching { config.storage.set(INSTALL_TAP_KEY, "") } } }
+                safely { synchronized(updateLinkLock) { runCatching { config.storage.set(UPDATE_LINK_KEY, "") } } }
             } else {
                 if (isEnabled() && deferredDue.getAndSet(false)) safely { firstCheck() }
                 flush()
@@ -528,6 +551,51 @@ class StraitClient(private val config: StraitConfig) {
         runCatching { config.storage.set(PUSH_TOKEN_KEY, "") }
     }
 
+    /**
+     * Contract B29: call it on the screen your router opened for a link, within 30 s of the open, e.g.
+     * `strait.screenShown("ProductScreen")`. One note per link open (the first call wins), sent on the executor and
+     * saved and retried like an open report. A name is 1 to 64 of letters, digits and `_ . : / -`; anything else
+     * sends nothing. Nothing while switched off or waiting for consent. Never throws.
+     */
+    fun screenShown(name: String) {
+        try {
+            if (!isEnabled()) return
+            val now = config.clock()
+            val note = synchronized(enabledLock) {
+                val last = lastLinkOpen
+                screenNote(name, last?.first, last?.second?.toDouble(), now)?.also { lastLinkOpen = null } // one note per open
+            } ?: return
+            config.executor.execute {
+                safely {
+                    val rep = putVersions(JSONObject().put("type", "screen").put("openId", note.openId)
+                        .put("kind", "screen").put("screen", note.screen).put("platform", config.platform).put("at", now))
+                    // R1 (ADR 0013): its open still being sent: park the note; it goes (or is queued) on the open's answer.
+                    val parked = synchronized(inflight) { inflight.containsKey(note.openId).also { if (it) inflight[note.openId] = rep } }
+                    if (!parked) sendNote(rep)
+                }
+            }
+        } catch (_: Exception) {
+            // never throws
+        }
+    }
+
+    private fun sendNote(rep: JSONObject) { if (isEnabled() && !queuedBehindOpen(rep)) report(rep) }
+
+    /** B29 R1: opens being sent (until answered, or queued on failure), each with the screen note parked on it (or null). */
+    private val inflight = HashMap<String, JSONObject?>()
+
+    /** Run [block] (which reports open [openId]) with the open marked in flight; then send or queue a parked note. */
+    private inline fun <T> sendingOpen(openId: String, block: () -> T): T {
+        synchronized(inflight) { inflight[openId] = null }
+        try {
+            return block()
+        } finally {
+            synchronized(inflight) { inflight.remove(openId) }?.let { safely { sendNote(it) } }
+        }
+    }
+
+    private fun noteLinkOpen(id: String, at: Long) = synchronized(enabledLock) { if (isEnabled()) lastLinkOpen = id to at }
+
     /** The opt-out switch's current value (see [setEnabled]). */
     fun isEnabled(): Boolean = enabled ?: synchronized(enabledLock) {
         enabled ?: runCatching { config.storage.get(ENABLED_KEY) }.getOrNull()
@@ -545,7 +613,21 @@ class StraitClient(private val config: StraitConfig) {
         for (cb in startListeners) safely { cb(s) }
     }
 
-    private fun emit(e: LinkEvent): LinkEvent {
+    private fun emit(e: LinkEvent, reply: JSONObject? = null): LinkEvent {
+        // J15: an app older than the workspace's minimum does not get the link; it is asked to update.
+        val rule = if (e.matched) replyAppUpdate(reply, "android") else null
+        val app = appVersion
+        if (rule != null && app != null && isTooOld(app, rule.minVersion)) {
+            // L43-2: the hook runs for every withheld link; without one, the console line once per launch.
+            val first = updatePrompted.compareAndSet(false, true)
+            val info = AppUpdateInfo(app, rule.minVersion, rule.storeUrl, e.rawUrl ?: e.url)
+            val hook = updateHandler
+            if (hook != null) safely { hook(info) }
+            else if (first) println("[Strait] This link needs app version ${info.minVersion} or newer (this is $app); set onUpdateRequired to show the update sheet.")
+            // F43-1: kept for a day, delivered on the first start() after the update.
+            e.url?.let { safely { keepUpdateLink(it, rule.minVersion) } }
+            return e
+        }
         val targets = synchronized(events) {
             events.add(e)
             listeners.toList()
@@ -603,6 +685,24 @@ class StraitClient(private val config: StraitConfig) {
             .put("day", note.day).put("clickId", note.clickId).put("platform", config.platform).put("at", now)))
     }
 
+    /** F43-1: save the link the update gate withheld (the newest wins). Checked under the lock: nothing while off. */
+    private fun keepUpdateLink(url: String, minVersion: String) = synchronized(updateLinkLock) {
+        val value = JSONObject().put("url", url).put("at", config.clock()).put("minVersion", minVersion).toString()
+        if (isEnabled()) runCatching { config.storage.set(UPDATE_LINK_KEY, value) }
+    }
+
+    /** F43-1: the kept link when it is due now, after clearing it; clears an expired or invalid one. Null while off. */
+    private fun takeKeptUpdateLink(): String? = synchronized(updateLinkLock) {
+        if (!isEnabled()) return null
+        val stored = runCatching { config.storage.get(UPDATE_LINK_KEY) }.getOrNull()
+        if (stored.isNullOrEmpty()) return null
+        val now = config.clock()
+        val due = pendingUpdateLinkDue(stored, appVersion, now)
+        if (due == null && keptUpdateLink(stored, now) != null) return null
+        val cleared = runCatching { config.storage.set(UPDATE_LINK_KEY, "") }.isSuccess
+        if (cleared) due else null
+    }
+
     /** B18: delete an expired remembered tap instead of only ignoring it. Re-read
      *  under the lock so a newer tap written meanwhile is never lost. */
     private fun dropStaleTap() = synchronized(tapLock) {
@@ -635,6 +735,17 @@ class StraitClient(private val config: StraitConfig) {
         if (isEnabled()) writeQueue(pruneOpenQueue(readQueue() + report, config.clock()) { it.optLong("at") })
     }
 
+    /** B29 R1: an open report (not a screen note or an event) for this openId. */
+    private fun isOpenOf(q: JSONObject, openId: String) = !q.has("type") && q.optString("openId") == openId
+
+    /** B29 R1: the note's open is still queued (offline): queue the note behind it instead of sending it ahead. */
+    private fun queuedBehindOpen(note: JSONObject): Boolean = synchronized(queueLock) {
+        val q = readQueue()
+        if (q.none { isOpenOf(it, note.optString("openId")) }) return@synchronized false
+        if (isEnabled()) writeQueue(pruneOpenQueue(q + note, config.clock()) { it.optLong("at") })
+        true
+    }
+
     // C1: after a 429/5xx the queue waits retryDelayMs (exponential, jittered, at least the
     // Retry-After) before it sends again; any other answer ends the wait. No answer adds none.
     private val backoffLock = Any()
@@ -649,6 +760,9 @@ class StraitClient(private val config: StraitConfig) {
             call("POST", "/v1/event", body).first
         } else if (body.optString("type") == "return") {
             body.remove("type") // B28: no device class, nothing but the note
+            call("POST", "/v1/open", body).first
+        } else if (body.optString("type") == "screen") {
+            body.remove("type") // B29: no device class, nothing but the note
             call("POST", "/v1/open", body).first
         } else {
             if (deviceClass != null) body.put("deviceClass", deviceClass) // B14: added at send time, never queued
@@ -676,14 +790,18 @@ class StraitClient(private val config: StraitConfig) {
             synchronized(queueLock) {
                 val queue = pruneOpenQueue(readQueue(), config.clock()) { it.optLong("at") }
                 val keep = ArrayList<JSONObject>()
+                val gone = BooleanArray(queue.size) // sent or ended (4xx): no longer in the queue
                 var stop = false
-                for (rep in queue) {
+                for ((i, rep) in queue.withIndex()) {
                     // Once one gets no answer, a 429 or a 5xx, keep the rest for later.
-                    if (stop) {
+                    // B29 R1: a screen note waits while its open is still in the queue (the engine drops a note ahead of it).
+                    val waits = rep.optString("type") == "screen" &&
+                        queue.indices.any { j -> !gone[j] && isOpenOf(queue[j], rep.optString("openId")) }
+                    if (stop || waits) {
                         keep += rep; continue
                     }
                     stop = shouldRetryReport(sendReport(rep))
-                    if (stop) keep += rep
+                    if (stop) keep += rep else gone[i] = true
                 }
                 writeQueue(keep)
             }
@@ -720,14 +838,15 @@ class StraitClient(private val config: StraitConfig) {
             ?: return emit(LinkEvent(id, "direct", linkRoute, appState, false, reason = "invalid_url",
                 rawUrl = raw, ms = config.clock() - t0, at = t0))
         val on = isEnabled()
-        if (!c.needsResolve) {
+        if (!c.needsResolve) return sendingOpen(id) {
             if (c.clickId != null && on) noteTap(c.clickId, t0, firstLaunch)
+            if (on) noteLinkOpen(id, t0) // B29: before the event, so a screenShown from the listener finds it
             val route = if (push) LinkRoute.PUSH else c.route
             val e = emit(LinkEvent(id, "direct", route, appState, true, rawUrl = raw, url = c.url, path = c.path,
                 params = c.params, ms = config.clock() - t0, at = t0))
             // Navigation never waits for the report: it is sent after the event.
             if (on) safely { report(openReport(id, route, appState, c.url!!, true, firstLaunch, t0, clickId = c.clickId)) }
-            return e
+            e
         }
         // Opted out: ask only where the link goes (/v1/lookup records nothing). Key + host + path, no query;
         // no open report, no tap kept, no retry. An engine without it (404) or no network: "disabled".
@@ -742,12 +861,14 @@ class StraitClient(private val config: StraitConfig) {
             val dest = destination(if (matched) str(json, "longUrl") else null)
             return emit(LinkEvent(id, "direct", linkRoute, appState, matched,
                 reason = if (matched) null else (str(json, "reason") ?: "disabled"), rawUrl = raw, url = dest.url,
-                path = dest.path, params = dest.params, linkId = str(json, "linkId"), ms = config.clock() - t0, at = t0))
+                path = dest.path, params = dest.params, linkId = str(json, "linkId"), ms = config.clock() - t0, at = t0), json)
         }
         if (!on) return lookupOnly()
         // The lookup is also the open report (openId); the engine says whether
         // it recorded it, and anything short of that is retried via /v1/open.
-        return try {
+        return sendingOpen(id) {
+        noteLinkOpen(id, t0)
+        try {
             val body = JSONObject()
                 .put("publishableKey", config.publishableKey)
                 .put("url", reportUrl(raw)) // B18: only host + path (+ utm_source) leave the device
@@ -766,7 +887,7 @@ class StraitClient(private val config: StraitConfig) {
             if (matched) noteTap(replyClickId(json.opt("clickId")), t0, firstLaunch)
             val e = emit(LinkEvent(id, "direct", linkRoute, appState, matched,
                 reason = reason, rawUrl = raw, url = dest.url, path = dest.path, params = dest.params,
-                linkId = linkId, ms = config.clock() - t0, at = t0))
+                linkId = linkId, ms = config.clock() - t0, at = t0), json)
             if (json.opt("recorded") != true) {
                 safely { report(openReport(id, linkRoute, appState, raw, matched, firstLaunch, t0, linkId = linkId, reason = reason)) }
             }
@@ -777,6 +898,7 @@ class StraitClient(private val config: StraitConfig) {
             safely { enqueue(openReport(id, linkRoute, appState, raw, false, firstLaunch, t0, reason = "network")) }
             emit(LinkEvent(id, "direct", linkRoute, appState, false, reason = "network",
                 rawUrl = raw, ms = config.clock() - t0, at = t0))
+        }
         }
     }
 
@@ -822,11 +944,12 @@ class StraitClient(private val config: StraitConfig) {
                     val json = answered("/v1/referrer", tag(body))
                     if (json.opt("matched") == true) {
                         if (record) noteTap(replyClickId(json.opt("clickId"), clickId), t0, install = true)
+                        if (record) noteLinkOpen(id, t0) // B29: the install's own link open
                         val dest = destination(str(json, "longUrl"))
                         return emit(LinkEvent(id, "deferred", LinkRoute.INSTALL_REFERRER, AppStateAtLink.CLOSED, true,
                             url = dest.url, path = dest.path, params = dest.params,
                             linkId = str(json, "linkId") ?: linkId, ms = config.clock() - t0, at = t0,
-                            referralCode = replyReferralCode(json.opt("referralCode")), match = replyMatch(json.opt("match"))))
+                            referralCode = replyReferralCode(json.opt("referralCode")), match = replyMatch(json.opt("match"))), json)
                     }
                 }
             }
@@ -835,12 +958,13 @@ class StraitClient(private val config: StraitConfig) {
             val json = answered("/v1/match", tag(body))
             val matched = json.opt("matched") == true
             if (record && matched) noteTap(replyClickId(json.opt("clickId")), t0, install = true)
+            if (record && matched) noteLinkOpen(id, t0) // B29: the install's own link open
             val dest = destination(if (matched) str(json, "longUrl") else null)
             emit(LinkEvent(id, "deferred", LinkRoute.FINGERPRINT, AppStateAtLink.CLOSED, matched,
                 reason = if (matched) null else "no_match", url = dest.url, path = dest.path, params = dest.params,
                 linkId = str(json, "linkId"), ms = config.clock() - t0, at = t0,
                 referralCode = if (matched) replyReferralCode(json.opt("referralCode")) else null,
-                match = if (matched) replyMatch(json.opt("match")) else null))
+                match = if (matched) replyMatch(json.opt("match")) else null), json)
         } catch (_: Exception) {
             emit(LinkEvent(id, "deferred", LinkRoute.FINGERPRINT, AppStateAtLink.CLOSED, false, reason = "network",
                 ms = config.clock() - t0, at = t0))

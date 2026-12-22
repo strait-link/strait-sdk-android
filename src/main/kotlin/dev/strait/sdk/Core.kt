@@ -130,6 +130,24 @@ internal const val INSTALL_REFERRER_MAX = 4096
 internal fun installReferrerField(referrer: String?): String? =
     referrer?.takeIf { it.isNotEmpty() && it.length <= INSTALL_REFERRER_MAX }
 
+/** B29: how long after a link open the app can confirm the screen it opened. */
+internal const val SCREEN_WINDOW_MS: Long = 30_000
+
+private val SCREEN_NAME = Regex("^[A-Za-z0-9_.:/-]{1,64}$")
+
+/** The B29 note: which open, which screen. */
+internal data class ScreenNote(val openId: String, val screen: String)
+
+/**
+ * The screen note for the last link open (contract B29, shared-spec ADR 0013), or null: [name] matches the strict
+ * pattern exactly (no trimming), [openId] is non-empty, [at] is finite and [now] is 0 to [SCREEN_WINDOW_MS] after it.
+ */
+internal fun screenNote(name: String, openId: String?, at: Double?, now: Long): ScreenNote? {
+    if (!SCREEN_NAME.matches(name) || openId.isNullOrEmpty() || at == null || !at.isFinite()) return null
+    val age = now - at
+    return if (age >= 0 && age <= SCREEN_WINDOW_MS) ScreenNote(openId, name) else null
+}
+
 /** The longest user id the SDK sends (after trimming); a longer one is not sent (engine ADR 0110). */
 internal const val USER_ID_MAX = 128
 
@@ -492,7 +510,7 @@ internal fun newOpenId(now: Long, random: () -> Double = Math::random): String {
 internal fun newEventId(now: Long, random: () -> Double = Math::random): String = "e" + newOpenId(now, random).substring(1)
 
 /** This SDK's version, sent as `sdkVersion` (td2-23). Equals `version` in build.gradle.kts (a test pins it). */
-internal const val SDK_VERSION = "0.10.8"
+internal const val SDK_VERSION = "0.10.9"
 
 /**
  * A version string as it goes on the wire (`appVersion`, `sdkVersion`): trimmed, cut to 64 characters,
