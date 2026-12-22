@@ -36,8 +36,10 @@ class ConformanceTest {
         val days = c.getJSONArray("RETURN_DAYS")
         assertEquals((0 until days.length()).map { days.getInt(it) }, RETURN_DAYS)
         assertEquals(c.getLong("DAY_MS"), DAY_MS)
-        assertEquals(9, c.length(), "unexpected constants: $c")
-        assertEquals(17, v.getInt("version"), "vectors v17")
+        assertEquals(c.getLong("SCREEN_WINDOW_MS"), SCREEN_WINDOW_MS)
+        assertEquals(c.getLong("UPDATE_LINK_TTL_MS"), UPDATE_LINK_TTL_MS)
+        assertEquals(11, c.length(), "unexpected constants: $c")
+        assertEquals(19, v.getInt("version"), "vectors v19")
     }
 
     @Test
@@ -46,6 +48,29 @@ class ConformanceTest {
             val stored = if (c.isNull("stored")) null else c.getString("stored")
             val want = if (c.isNull("expected")) null else c.getJSONObject("expected").let { ReturnNote(it.getInt("day"), it.getString("clickId"), it.getString("openId")) }
             assertEquals(want, returnNote(stored, c.getDouble("now")), c.getString("name"))
+        }
+    }
+
+    /** B30 (shared-spec ADR 0014): the link the update gate kept, due after the update within 24 h. */
+    @Test
+    fun pendingUpdateLinkDueVectors() {
+        for (c in objects("pendingUpdateLinkDue")) {
+            val stored = if (c.isNull("stored")) null else c.getString("stored")
+            val app = if (c.isNull("appVersion")) null else c.getString("appVersion")
+            val want = if (c.isNull("expected")) null else c.getString("expected")
+            assertEquals(want, pendingUpdateLinkDue(stored, app, c.getLong("now")), c.getString("name"))
+        }
+    }
+
+    @Test
+    fun screenNoteVectors() {
+        for (c in objects("screenNote")) {
+            val last = c.optJSONObject("last")
+            // A typed client keeps openId as a String and at as a number: anything else reaches screenNote as null.
+            val openId = last?.opt("openId") as? String
+            val at = (last?.opt("at") as? Number)?.toDouble()
+            val want = c.optJSONObject("expected")?.let { ScreenNote(it.getString("openId"), it.getString("screen")) }
+            assertEquals(want, screenNote(c.getString("screen"), openId, at, c.getLong("now")), c.getString("name"))
         }
     }
 
