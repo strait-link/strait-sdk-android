@@ -24,8 +24,8 @@ second intent filter for the custom scheme (https://straitlink.in/docs/sdks/andr
 
 ## Keys (the rule agents get wrong most)
 
-- **Publishable key** `st_pub_live_…` (Dashboard → Get started): goes in the app. It is the only key this SDK takes (`publishableKey`).
-- **Secret key** `st_live_…` (Dashboard → Settings → Secret keys): server only. Never put it in an app: anyone can extract it and change your links.
+- **Publishable key** `st_pub_live_…` (your developer page → Keys): goes in the app. It is the only key this SDK takes (`publishableKey`).
+- **Secret key** `st_live_…` (developer page → Keys): server only. Never put it in an app: anyone can extract it and change your links.
 - Never commit either key's real value to this repo, tests or examples. Use placeholders like `st_pub_live_…`.
 
 ## Stop and ask the human
@@ -33,7 +33,7 @@ second intent filter for the custom scheme (https://straitlink.in/docs/sdks/andr
 These steps need a person with the account. Don't fake them, skip them or invent values; stop and ask.
 
 - **Signup / login:** creating the Strait workspace at https://app.straitlink.in and choosing its handle.
-- **Keys:** the real publishable key (Dashboard → Get started). Never ask for, read or paste the secret key into an app.
+- **Keys:** the real publishable key (your developer page → Keys). Never ask for, read or paste the secret key into an app.
 - **Dashboard app settings:** Android package name and every SHA-256 signing fingerprint (including the Play App
   Signing key from Play Console → App integrity), iPhone Team ID + bundle ID. The link domain's verification files
   are built from these.
@@ -95,7 +95,7 @@ adb shell pm get-app-links <package.name>
 3. Tap a link from WhatsApp or Gmail on a real phone: the app opens on the right screen and `onLink` fires
    with `matched: true`. The tap and the open appear in Dashboard → Analytics.
 4. Deferred (Android): install from a Google Play internal-testing build, tap the link before installing, open
-   the app: `onLink` fires with `kind: deferred`, `route: install_referrer`. iPhone links are live; iPhone install matching is opt-in and an Estimated match.
+   the app: `onLink` fires with `kind: deferred`, `route: install_referrer`. iPhone links are live; iPhone install matching is live, off by default (the workspace owner switches it on), and an Estimated match.
 
 If links open the browser: a missing SHA-256 (most often the Play App Signing key from Play Console → App
 integrity), a typo in the host, or the app was installed before the files were right (reinstall). See
@@ -116,7 +116,7 @@ https://straitlink.in/docs/troubleshooting/.
 - Wire names are part of the contract: query params `strait_click` / `strait_link`, storage keys `strait.*`,
   headers `X-Strait-*`. Don't rename them.
 - Brand: the name is spelled Strait (never "Straight"; the tagline "Straight to the screen. On the record." is fine). Don't write superlatives ("best", "cheapest") or speed / match-rate numbers in
-  docs or comments. iPhone links are live; iPhone install matching is opt-in and an Estimated match.
+  docs or comments. iPhone links are live; iPhone install matching is live, off by default (the workspace owner switches it on), and an Estimated match. Never call it beta, experimental or opt-in.
 
 ## More
 

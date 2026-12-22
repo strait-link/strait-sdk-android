@@ -23,7 +23,7 @@ data class LinkEvent(
     val id: String,
     /** "direct" = the app was opened by a link; "deferred" = link tapped before install. */
     val kind: String,
-    /** app_link · custom_scheme · install_referrer · fingerprint (see [LinkRoute]). */
+    /** app_link · custom_scheme · install_referrer · fingerprint · push (see [LinkRoute]). */
     val route: String,
     /** closed · background · foreground (see [AppStateAtLink]). */
     val appState: String,
@@ -180,6 +180,18 @@ class StraitConfig @JvmOverloads constructor(
      * Same wire rule as [appVersion]; null or unusable = this SDK's version. Apps leave it unset.
      */
     val sdkVersion: String? = null,
+    /**
+     * Consent first (contract B31, shared-spec ADR 0015): true = no answer stored yet reads as off, so nothing
+     * about the device or the person is sent until the app calls [StraitClient.setEnabled] true after the person
+     * agreed (DPDP / GDPR). The answer is kept in [storage]. Default false: on until setEnabled(false).
+     */
+    val waitForConsent: Boolean = false,
+    /**
+     * GAP-16: Meta's install referrer, read once on the install's first launch, off the main thread, and sent with it
+     * so an install from a Facebook / Instagram ad keeps its source (and, with your Install Referrer Decryption Key
+     * saved in Strait, its campaign). Use [metaInstallReferrerReader]. Default: not read.
+     */
+    val metaInstallReferrer: () -> MetaInstallReferrer? = { null },
 )
 
 private const val DEFERRED_FLAG = "strait.deferredChecked"
@@ -187,6 +199,8 @@ private const val QUEUE_KEY = "strait.pendingOpens"
 private const val TAP_KEY = "strait.lastTap"
 private const val INSTALL_TIME_KEY = "strait.installTime"
 private const val ENABLED_KEY = "strait.enabled"
+private const val INSTALL_TAP_KEY = "strait.installTap"
+private const val PUSH_TOKEN_KEY = "strait.pushToken"
 
 /**
  * Strait link client (contract B1-B15). Never throws from link handling.
@@ -202,9 +216,11 @@ class StraitClient(private val config: StraitConfig) {
     private val tracker = AppStateTracker()
     private val queueLock = Any()
     private val tapLock = Any()
+    /** B28: one "came back" check at a time. */
+    private val returnLock = Any()
     private val flushing = AtomicBoolean(false)
     @Volatile private var stopped = false
-    /** Opt-out switch, read from storage once; unreadable storage = the default (on). */
+    /** Opt-out switch, read from storage once. Nothing stored (or unreadable) = the default: on, or off until consent (B31). */
     @Volatile private var enabled: Boolean? = null
     private val enabledLock = Any()
     /** B27: the [setUserId] value, in memory only (already hashed when it was an email or phone). Guarded by enabledLock. */
@@ -238,6 +254,8 @@ class StraitClient(private val config: StraitConfig) {
                 if (s.clearFlag) runCatching { config.storage.set(DEFERRED_FLAG, "") }
                 s.storeInstallTime?.let { runCatching { config.storage.set(INSTALL_TIME_KEY, it) } }
                 val firstLaunch = s.firstLaunch
+                // B28: a new install (or a restored backup of another one) starts without an install tap.
+                if (firstLaunch) synchronized(tapLock) { runCatching { config.storage.set(INSTALL_TAP_KEY, "") } }
                 if (initial != null) {
                     // Opened by a link on first launch = the user's intent right now: no
                     // deferred check, but this open still counts as the install's first.
@@ -248,6 +266,7 @@ class StraitClient(private val config: StraitConfig) {
                     else deferredDue.set(true) // opted out: not marked done, runs when switched back on
                 }
             }
+            safely { checkReturn() }
             flush()
         }
     }
@@ -263,13 +282,30 @@ class StraitClient(private val config: StraitConfig) {
     }
 
     /**
+     * The person tapped a push notification that carries a link (contract B32): call this from your
+     * notification-tap handler (the Activity the notification's PendingIntent opens) with that link, a Strait
+     * short link or any link your app routes, instead of handing it to the OS. It routes like any link
+     * ([onLink]) and Strait records the app open with route `push`, joined to the link's tap.
+     * [launched]: the tap launched the app (it was closed). Resolving runs on the executor.
+     */
+    @JvmOverloads
+    fun handlePushOpen(url: String, launched: Boolean = false) {
+        if (stopped) return
+        val appState = if (launched) AppStateAtLink.CLOSED else tracker.classify(config.clock())
+        config.executor.execute { safely { resolveDirect(url, appState, push = true) } }
+    }
+
+    /**
      * Lifecycle hook (ProcessLifecycleOwner / Activity onResume/onPause).
      * Becoming active also sends saved open reports (on the executor).
      */
     fun onAppState(state: AppLifecycleState, now: Long = config.clock()) {
         if (stopped) return
         tracker.onState(state, now)
-        if (state == AppLifecycleState.ACTIVE) config.executor.execute { flush() }
+        if (state == AppLifecycleState.ACTIVE) config.executor.execute {
+            flush()
+            safely { checkReturn() }
+        }
     }
 
     /** Every link event, including ones that happened before you subscribed. Returns an unsubscribe. */
@@ -417,8 +453,11 @@ class StraitClient(private val config: StraitConfig) {
      * link is looked up through /v1/lookup, which records nothing (no tap, no open, no tap id), so it still
      * routes (`reason = "disabled"` only if that lookup fails). Back on: sending
      * resumes, and a first-launch check skipped while off runs now (on the executor).
+     * With [StraitConfig.waitForConsent], setEnabled(true) is the consent call (B31).
      */
     fun setEnabled(enabled: Boolean) {
+        // B33: read before the switch flips, so the engine can be asked to forget this phone's push token.
+        val pushed = if (!enabled && isEnabled()) runCatching { config.storage.get(PUSH_TOKEN_KEY) }.getOrNull() else null
         synchronized(enabledLock) {
             this.enabled = enabled
             if (!enabled) userId = null
@@ -426,10 +465,13 @@ class StraitClient(private val config: StraitConfig) {
         runCatching { config.storage.set(ENABLED_KEY, if (enabled) "1" else "0") }
         config.executor.execute {
             if (!enabled) {
+                if (!pushed.isNullOrEmpty()) safely { forgetPushToken(pushed) }
                 // Opting out also deletes what was saved to send later (under the locks, so a write
                 // that began before the switch can't put anything back).
                 safely { synchronized(queueLock) { writeQueue(emptyList()) } }
                 safely { synchronized(tapLock) { runCatching { config.storage.set(TAP_KEY, "") } } }
+                // B28: an install that opted out never sends a "came back" note again.
+                safely { synchronized(tapLock) { runCatching { config.storage.set(INSTALL_TAP_KEY, "") } } }
             } else {
                 if (isEnabled() && deferredDue.getAndSet(false)) safely { firstCheck() }
                 flush()
@@ -451,9 +493,45 @@ class StraitClient(private val config: StraitConfig) {
         synchronized(enabledLock) { userId = if (isEnabled()) field else null }
     }
 
+    /**
+     * Uninstall tracking (contract B33, off until your workspace turns it on): pass your app's FCM registration
+     * token (`FirebaseMessaging.getInstance().token`) every launch and from `FirebaseMessagingService.onNewToken`.
+     * Sent at most once a day or when it changes, with the install's tap, never while off (on the executor).
+     * Strait then sends one silent data message a day: check it with [isUninstallCheck] and show nothing for it.
+     */
+    fun setPushToken(token: String) {
+        val t = token.trim()
+        if (t.isEmpty() || (config.platform != "android" && config.platform != "ios")) return
+        config.executor.execute { safely { sendPushToken(t) } }
+    }
+
+    private fun sendPushToken(token: String) {
+        if (!isEnabled()) return
+        val now = config.clock()
+        val due = pushTokenDue(runCatching { config.storage.get(PUSH_TOKEN_KEY) }.getOrNull(), token, now)
+        if (!due.send) return
+        val body = JSONObject().put("publishableKey", config.publishableKey).put("platform", config.platform).put("token", token)
+        due.previousToken?.let { body.put("previousToken", it) }
+        installTapClickId(runCatching { config.storage.get(INSTALL_TAP_KEY) }.getOrNull())?.let { body.put("clickId", it) }
+        val (res, _) = runCatching { call("POST", "/v1/push-token", putVersions(body)) }.getOrNull() ?: return
+        // Kept only after the engine took it (and only while still on); a failure retries at the next call.
+        if (res.ok && isEnabled()) runCatching { config.storage.set(PUSH_TOKEN_KEY, pushTokenValue(token, now)) }
+    }
+
+    /** B33: switching off asks the engine to delete the push token (once, best effort) and forgets it here. */
+    private fun forgetPushToken(stored: String) {
+        val token = try { JSONObject(stored).opt("token") as? String } catch (_: Exception) { null }
+        if (!token.isNullOrEmpty() && (config.platform == "android" || config.platform == "ios")) {
+            val body = JSONObject().put("publishableKey", config.publishableKey).put("platform", config.platform).put("token", token).put("forget", true)
+            runCatching { call("POST", "/v1/push-token", body, lookupOnly = true) } // records nothing: allowed while off
+        }
+        runCatching { config.storage.set(PUSH_TOKEN_KEY, "") }
+    }
+
     /** The opt-out switch's current value (see [setEnabled]). */
     fun isEnabled(): Boolean = enabled ?: synchronized(enabledLock) {
-        enabled ?: (runCatching { config.storage.get(ENABLED_KEY) }.getOrNull() != "0").also { enabled = it }
+        enabled ?: runCatching { config.storage.get(ENABLED_KEY) }.getOrNull()
+            .let { if (it == null) !config.waitForConsent else it != "0" }.also { enabled = it }
     }
 
     /** Stop handling new URLs and lifecycle changes. Already-emitted events stay replayable. */
@@ -495,8 +573,34 @@ class StraitClient(private val config: StraitConfig) {
     // sent with conversion events. An attributed open without a known tap id
     // (short link, fingerprint match) forgets it: the newer touch wins.
     // Storage failures are ignored.
-    private fun noteTap(clickId: String?, at: Long) = synchronized(tapLock) {
-        if (isEnabled()) runCatching { config.storage.set(TAP_KEY, if (clickId != null) rememberTap(clickId, at) else "") }
+    // B28: [install] = this open is the install's own first open; its tap id is kept once as the install tap.
+    private fun noteTap(clickId: String?, at: Long, install: Boolean = false) = synchronized(tapLock) {
+        if (!isEnabled()) return@synchronized
+        runCatching { config.storage.set(TAP_KEY, if (clickId != null) rememberTap(clickId, at) else "") }
+        if (install && clickId != null) runCatching {
+            if (config.storage.get(INSTALL_TAP_KEY).isNullOrEmpty()) config.storage.set(INSTALL_TAP_KEY, installTapValue(clickId, at))
+        }
+    }
+
+    /**
+     * B28: the day 1 / 7 / 30 "came back" note. Marked sent before it goes (a failed write sends nothing),
+     * one check at a time; then reported like an open (queued and retried on no answer, 429 or 5xx).
+     */
+    private fun checkReturn() = synchronized(returnLock) {
+        if (!isEnabled()) return@synchronized
+        val now = config.clock()
+        val note = synchronized(tapLock) {
+            if (!isEnabled()) return@synchronized null
+            val stored = config.storage.get(INSTALL_TAP_KEY)
+            val note = returnNote(stored, now.toDouble()) ?: return@synchronized null
+            val tap = JSONObject(stored!!)
+            val sent = tap.optJSONArray("sent")?.let { a -> (0 until a.length()).mapNotNull { (a.opt(it) as? Number)?.toInt() } }.orEmpty()
+            config.storage.set(INSTALL_TAP_KEY, installTapValue(note.clickId, tap.get("at") as Number, sent + note.day))
+            note
+        } ?: return@synchronized
+        if (!isEnabled()) return@synchronized // switched off meanwhile
+        report(putVersions(JSONObject().put("type", "return").put("openId", note.openId).put("kind", "return")
+            .put("day", note.day).put("clickId", note.clickId).put("platform", config.platform).put("at", now)))
     }
 
     /** B18: delete an expired remembered tap instead of only ignoring it. Re-read
@@ -543,6 +647,9 @@ class StraitClient(private val config: StraitConfig) {
         val res = if (body.optString("type") == "event") {
             body.remove("type"); body.remove("at")
             call("POST", "/v1/event", body).first
+        } else if (body.optString("type") == "return") {
+            body.remove("type") // B28: no device class, nothing but the note
+            call("POST", "/v1/open", body).first
         } else {
             if (deviceClass != null) body.put("deviceClass", deviceClass) // B14: added at send time, never queued
             call("POST", "/v1/open", body).first
@@ -603,20 +710,23 @@ class StraitClient(private val config: StraitConfig) {
         return putVersions(r)
     }
 
-    private fun resolveDirect(raw: String, appState: String, firstLaunch: Boolean = false): LinkEvent {
+    private fun resolveDirect(raw: String, appState: String, firstLaunch: Boolean = false, push: Boolean = false): LinkEvent {
+        // B32: an open from a push notification keeps the route `push` wherever the OS route would go.
+        val linkRoute = if (push) LinkRoute.PUSH else LinkRoute.APP_LINK
         val t0 = config.clock()
         val id = newOpenId(t0)
         announce(LinkStart(id, "direct", appState, raw, t0))
         val c = classifyUrl(raw, linkHosts)
-            ?: return emit(LinkEvent(id, "direct", LinkRoute.APP_LINK, appState, false, reason = "invalid_url",
+            ?: return emit(LinkEvent(id, "direct", linkRoute, appState, false, reason = "invalid_url",
                 rawUrl = raw, ms = config.clock() - t0, at = t0))
         val on = isEnabled()
         if (!c.needsResolve) {
-            if (c.clickId != null && on) noteTap(c.clickId, t0)
-            val e = emit(LinkEvent(id, "direct", c.route, appState, true, rawUrl = raw, url = c.url, path = c.path,
+            if (c.clickId != null && on) noteTap(c.clickId, t0, firstLaunch)
+            val route = if (push) LinkRoute.PUSH else c.route
+            val e = emit(LinkEvent(id, "direct", route, appState, true, rawUrl = raw, url = c.url, path = c.path,
                 params = c.params, ms = config.clock() - t0, at = t0))
             // Navigation never waits for the report: it is sent after the event.
-            if (on) safely { report(openReport(id, c.route, appState, c.url!!, true, firstLaunch, t0, clickId = c.clickId)) }
+            if (on) safely { report(openReport(id, route, appState, c.url!!, true, firstLaunch, t0, clickId = c.clickId)) }
             return e
         }
         // Opted out: ask only where the link goes (/v1/lookup records nothing). Key + host + path, no query;
@@ -630,7 +740,7 @@ class StraitClient(private val config: StraitConfig) {
             }
             val matched = json.opt("matched") == true
             val dest = destination(if (matched) str(json, "longUrl") else null)
-            return emit(LinkEvent(id, "direct", LinkRoute.APP_LINK, appState, matched,
+            return emit(LinkEvent(id, "direct", linkRoute, appState, matched,
                 reason = if (matched) null else (str(json, "reason") ?: "disabled"), rawUrl = raw, url = dest.url,
                 path = dest.path, params = dest.params, linkId = str(json, "linkId"), ms = config.clock() - t0, at = t0))
         }
@@ -646,25 +756,26 @@ class StraitClient(private val config: StraitConfig) {
                 .put("appState", appState)
                 .put("firstLaunch", firstLaunch)
                 .put("at", t0)
+            if (push) body.put("route", LinkRoute.PUSH)
             if (deviceClass != null) body.put("deviceClass", deviceClass)
             val json = call("POST", "/v1/resolve", putVersions(body)).second
             val matched = json.opt("matched") == true
             val reason = if (matched) null else (str(json, "reason") ?: str(json, "error"))
             val linkId = str(json, "linkId")
             val dest = destination(if (matched) str(json, "longUrl") else null)
-            if (matched) noteTap(replyClickId(json.opt("clickId")), t0)
-            val e = emit(LinkEvent(id, "direct", LinkRoute.APP_LINK, appState, matched,
+            if (matched) noteTap(replyClickId(json.opt("clickId")), t0, firstLaunch)
+            val e = emit(LinkEvent(id, "direct", linkRoute, appState, matched,
                 reason = reason, rawUrl = raw, url = dest.url, path = dest.path, params = dest.params,
                 linkId = linkId, ms = config.clock() - t0, at = t0))
             if (json.opt("recorded") != true) {
-                safely { report(openReport(id, LinkRoute.APP_LINK, appState, raw, matched, firstLaunch, t0, linkId = linkId, reason = reason)) }
+                safely { report(openReport(id, linkRoute, appState, raw, matched, firstLaunch, t0, linkId = linkId, reason = reason)) }
             }
             e
         } catch (_: Exception) {
             // Switched off while the resolve was out (F4): route the way an opted-out tap does.
             if (!isEnabled()) return lookupOnly()
-            safely { enqueue(openReport(id, LinkRoute.APP_LINK, appState, raw, false, firstLaunch, t0, reason = "network")) }
-            emit(LinkEvent(id, "direct", LinkRoute.APP_LINK, appState, false, reason = "network",
+            safely { enqueue(openReport(id, linkRoute, appState, raw, false, firstLaunch, t0, reason = "network")) }
+            emit(LinkEvent(id, "direct", linkRoute, appState, false, reason = "network",
                 rawUrl = raw, ms = config.clock() - t0, at = t0))
         }
     }
@@ -681,8 +792,12 @@ class StraitClient(private val config: StraitConfig) {
         announce(LinkStart(id, "deferred", AppStateAtLink.CLOSED, null, t0))
         // B26: the raw Play referrer rides on the calls that record the install, so the install keeps its campaign.
         var installReferrer: String? = null
+        var metaReferrer: JSONObject? = null
         fun tag(body: JSONObject): JSONObject =
-            if (record) putVersions(body.put("openId", id).put("at", t0)).apply { installReferrer?.let { put("installReferrer", it) } }
+            if (record) putVersions(body.put("openId", id).put("at", t0)).apply {
+                installReferrer?.let { put("installReferrer", it) }
+                metaReferrer?.let { put("metaInstallReferrer", it) }
+            }
             else body.put("record", false)
         // No answer, 429 or 5xx = try again next launch (reported as 'network').
         fun answered(path: String, body: JSONObject): JSONObject {
@@ -694,6 +809,8 @@ class StraitClient(private val config: StraitConfig) {
             if (config.platform == "android") {
                 val referrer = try { config.installReferrer() } catch (_: Exception) { null }
                 installReferrer = installReferrerField(referrer)
+                // GAP-16: only on the call that records the install (never on the record:false re-check).
+                if (record) metaReferrer = metaInstallReferrerField(try { config.metaInstallReferrer() } catch (_: Exception) { null })
                 val linkId = parseStraitLink(referrer)
                 if (linkId != null) {
                     val body = JSONObject()
@@ -704,7 +821,7 @@ class StraitClient(private val config: StraitConfig) {
                     clickId?.let { body.put("clickId", it) }
                     val json = answered("/v1/referrer", tag(body))
                     if (json.opt("matched") == true) {
-                        if (record) noteTap(replyClickId(json.opt("clickId"), clickId), t0)
+                        if (record) noteTap(replyClickId(json.opt("clickId"), clickId), t0, install = true)
                         val dest = destination(str(json, "longUrl"))
                         return emit(LinkEvent(id, "deferred", LinkRoute.INSTALL_REFERRER, AppStateAtLink.CLOSED, true,
                             url = dest.url, path = dest.path, params = dest.params,
@@ -717,7 +834,7 @@ class StraitClient(private val config: StraitConfig) {
             putDevice(body, config.device())
             val json = answered("/v1/match", tag(body))
             val matched = json.opt("matched") == true
-            if (record && matched) noteTap(replyClickId(json.opt("clickId")), t0)
+            if (record && matched) noteTap(replyClickId(json.opt("clickId")), t0, install = true)
             val dest = destination(if (matched) str(json, "longUrl") else null)
             emit(LinkEvent(id, "deferred", LinkRoute.FINGERPRINT, AppStateAtLink.CLOSED, matched,
                 reason = if (matched) null else "no_match", url = dest.url, path = dest.path, params = dest.params,

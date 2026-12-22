@@ -46,14 +46,14 @@ already ships it. Outside Android, add `org.json:json` yourself.
 
 ## Set it up with one command
 
-The 5-minute path. In your app's folder (Android, Kotlin; Node 18.17 or newer, nothing to install first), with the publishable key from **Dashboard → Get started**:
+The 5-minute path. In your app's folder (Android, Kotlin; Node 18.17 or newer, nothing to install first), with the publishable key from **your developer page → Keys**:
 
 ```sh
 npx @straitlink/cli init --key st_pub_live_… --host <your-handle>.strait.link --dry-run   # show what it will write
 npx @straitlink/cli init --key st_pub_live_… --host <your-handle>.strait.link             # write it
 ```
 
-It finds your app from its files, writes `StraitLinks.kt` next to your app code with your key, link address and an `onLink` handler, and prints what's left for you: the Gradle lines, the intent filters and what to fill in under **Dashboard → Apps & stores**. It never edits your existing files. Then check that your link domain lists your app:
+It finds your app from its files, writes `StraitLinks.kt` next to your app code with your key, link address and an `onLink` handler, and prints what's left for you: the Gradle lines, the intent filters and what to fill in under **step 2 of your developer page**. It never edits your existing files. Then check that your link domain lists your app:
 
 ```sh
 npx @straitlink/cli doctor --host <your-handle>.strait.link --android <your.package>
@@ -72,7 +72,7 @@ curl -s https://<your-handle>.strait.link/v1/resolve -H 'Content-Type: applicati
   -d '{"publishableKey":"st_pub_live_…","url":"https://<your-handle>.strait.link/summer","platform":"android"}'
 ```
 
-**You should see:** `{"matched":true,"longUrl":"https://shop.example.com/product/42",…}`. The key comes from **Dashboard → Get started** and is safe in apps. `"reason":"not_found"` means the key is from another workspace or the path is wrong. The check counts as one tap in **Dashboard → Analytics**.
+**You should see:** `{"matched":true,"longUrl":"https://shop.example.com/product/42",…}`. The key comes from **your developer page → Keys** and is safe in apps. `"reason":"not_found"` means the key is from another workspace or the path is wrong. The check counts as one tap in **Dashboard → Analytics**.
 
 **3. Wire it.** Create one `StraitClient` in your `Application` and feed it links from your `Activity`, as in [Android integration](#android-integration). The [Android guide](https://straitlink.in/docs/sdks/android/) has the intent filters and an `adb` command that brings your app to the front.
 
@@ -84,10 +84,10 @@ curl -s https://<your-handle>.strait.link/v1/resolve -H 'Content-Type: applicati
 | Deferred links through the install | ● Live | Play Install Referrer first, then a fingerprint match. |
 | Open reporting, analytics events, app-state labels | ◐ Beta | Every link open recorded once, with an offline retry queue. |
 | Store sheet: Google Play inside your app | New | Keeps the deep link through the install. |
-| iPhone install matching | Opt-in | Off until you choose it; proven on iPhone simulators, the real-iPhone run waits on our App Store listing. In the iOS and cross-platform SDKs, not this package. Your choice in Dashboard → Settings → iPhone installs: device matching, paste handoff, both or neither, read from Strait at runtime. Device matching is off by default. iPhone matches are labelled Estimated until measured. |
+| iPhone install matching | ● Live, off by default | Proven on a real iPhone (iPhone 13, iOS 26.1) on 22 Dec 2026. In the iOS and cross-platform SDKs, not this package. Off until the workspace owner switches it on in your developer page → Health: device matching, paste handoff, both or neither, read from Strait at runtime. iPhone matches are labelled Estimated. Where it stands: [iPhone status](https://straitlink.in/iphone-status/). |
 | Published on Maven Central | – Not yet | JitPack builds it from this repo's version tags. |
 
-● Live · ◐ Beta · ○ Planned · – Not yet · Opt-in: off until you switch it on · New: recently shipped. The same words as the [platform status](https://straitlink.in/platform-status/) page.
+● Live · ◐ Beta · ○ Planned · – Not yet · New: recently shipped. The same words as the [platform status](https://straitlink.in/platform-status/) page.
 
 ## Install
 
@@ -132,10 +132,11 @@ dependencies { implementation("com.github.strait-link:strait-sdk-android:v0.10.8
 | B18 open reports and the retry queue carry no query or fragment (`reportUrl`: host + path, plus the first `utm_source`); an expired `strait.lastTap` is deleted (`staleTap`) | ✓ | `StraitClient`, `Core.kt`, vectors v6 |
 | B22 old Firebase `*.page.link` links: short link → `/v1/resolve` (engine matches the old host + code); long link `/?link=<url>` → the `link` value is the destination, read on the device, no lookup | ✓ | `Core.kt` (`pageLinkLongLink`, `classifyUrl`), vectors v8 |
 | B27 `setUserId(id)`: in memory only, `userId` + `userIdHashed` on later `/v1/event` bodies (kept by a queued event), never on any other call; emails / phone numbers sent as SHA-256 hex; nothing while off | ✓ | `StraitClient.setUserId`, `userIdField`, vectors v14 |
+| B28 "came back" notes: the install's first open keeps its tap id once (`strait.installTap`, cleared at a first launch and by `setEnabled(false)`); on day 1, 7 and 30 the first start / foreground sends `/v1/open {kind:"return", day, clickId, openId:"r<day>-<tap id>"}` (marked sent first, queued like an open); nothing while off | ✓ | `StraitClient.checkReturn`, `returnNote`, vectors v17 |
 | B23 `doctor()` setup check: key, endpoint, the link host's `assetlinks.json` lists the package and this build's signing certificate (`doctorFindings`, ids and wording from shared-spec ADR 0002); one GET, never throws, prints each finding | ✓ | `Doctor.kt`, `StraitClient.doctor` |
 
 Vectors: `src/test/resources/test-vectors.json` (signature) and
-`conformance-vectors.json` v14 (pure helpers). Both are byte-identical copies from
+`conformance-vectors.json` v17 (pure helpers). Both are byte-identical copies from
 `shared-spec`, so don't edit them here. `doctor-vectors.json` (B23, 43 cases) is the same file in the
 Flutter SDK, generated from the React Native SDK's `doctorFindings`.
 
@@ -155,7 +156,7 @@ class App : Application() {
         super.onCreate()
         val prefs = getSharedPreferences("strait", MODE_PRIVATE)
         strait = StraitClient(StraitConfig(
-            publishableKey = "st_pub_live_…",                       // Dashboard → Get started
+            publishableKey = "st_pub_live_…",                       // your developer page → Keys
             endpoint = "https://<your-handle>.strait.link",
             linkHosts = listOf("https://go.yourbrand.com"),          // custom short-link domains (coming soon)
             storage = object : KeyValueStore {
@@ -290,6 +291,16 @@ sends `sdkVersion` (this SDK's version) and, when you pass `appVersion`, your ap
 
 On Android's first launch the SDK also sends the Play install referrer string as read (`installReferrer`, contract B26) with the call that records the install, so the install keeps its campaign. Strait keeps only `utm_source`, `utm_medium`, `utm_campaign`, `utm_term` and `utm_content`; `gclid` and any other parameter in it are dropped on arrival, never stored or logged. Not sent on the debug re-check, on iPhone, or while switched off.
 
+**Meta ads (optional).** To see installs from Facebook and Instagram ads, add `metaInstallReferrer = metaInstallReferrerReader(applicationContext, "<your Facebook app id>")` to the config and, inside `<manifest>`, `<queries><package android:name="com.facebook.katana" /><package android:name="com.instagram.android" /><package android:name="com.facebook.lite" /></queries>`. On the install's first launch the SDK reads Meta's install referrer and sends it with the install (`metaInstallReferrer`). The encrypted part is opened by Strait's server only if you save your Install Referrer Decryption Key in Strait; it is never opened on the phone.
+
+**"Came back" notes (contract B28).** So the dashboard can show whether the people a campaign brought came back
+(D1 / D7 / D30), the SDK sends at most three tiny notes per install, ever: the first time the app starts or comes to
+the front on day 1, day 7 and day 30 after the install. Each note carries only the install's tap id (Strait's own
+random id for the tap that brought the install, which the SDK already keeps), the day number, the platform and the
+app / SDK version. No device id, no user id, no URL. Installs that no Strait link brought send nothing. Nothing is
+sent while switched off, and `setEnabled(false)` deletes the stored install tap, so that install never sends a note again.
+For Google Play's Data safety form: app interactions, not linked to the user, not shared.
+
 
 | How the app opened | Reported via | Joined to |
 |---|---|---|
@@ -312,6 +323,29 @@ users** (already had the app). The deferred check is only marked done once the
 server answered, so an offline first launch is retried on the next launch.
 `strait.pendingOpenReports()` (count) and `strait.flushOpenReports()` (send
 now) are blocking; call them off the main thread.
+
+### Opens from push notifications (`handlePushOpen`, contract B32)
+
+Put a Strait link in your push (for example `https://<your-handle>.strait.link/cart?utm_source=push`) and, in the
+Activity the notification opens, hand that link to Strait instead of opening it yourself:
+
+```kotlin
+// The notification's PendingIntent carries the link as an extra, e.g. intent.putExtra("strait_push_link", link).
+override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    intent.getStringExtra("strait_push_link")?.let { strait.handlePushOpen(it, launched = savedInstanceState == null && isTaskRoot) }
+}
+override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    intent.getStringExtra("strait_push_link")?.let { strait.handlePushOpen(it) }
+}
+```
+
+It routes like any link (your `onLink` listener gets it, with `route == LinkRoute.PUSH`), and Strait records the app
+open as a push open joined to the link's tap, so push campaigns show up in your dashboard next to every other link,
+and later `trackEvent` revenue joins that tap. `launched = true` says the tap launched the app (it was closed). Any
+push provider works (FCM, OneSignal, your own): only the link matters. Call it for the notification's link only, not
+`handleUrl` as well, or the open counts twice. Nothing is sent while switched off (the link still routes).
 
 ### 3. Play Install Referrer (`com.android.installreferrer:installreferrer`)
 
@@ -389,13 +423,13 @@ HTTP defaults to `UrlConnectionTransport` (`HttpURLConnection`). To use OkHttp,
 implement `HttpTransport`: throw on network failure and return every HTTP
 status as an `HttpResponse`.
 
-**Publishable key:** Dashboard → Get started → Publishable key (`st_pub_live_…`).
+**Publishable key:** Your developer page → Keys → Your app key (`st_pub_live_…`).
 It's safe to include in your app. Never put your secret key (`st_live_…`) in an app.
 
 ### Check your setup (doctor)
 
 Most "the link opens the browser, not my app" problems are setup: the package or this build's signing
-certificate isn't listed in step 2 of your developer page or Settings › Your app and website, or a secret key is in the app. `doctor()` checks your
+certificate isn't listed in step 2 of your developer page, or a secret key is in the app. `doctor()` checks your
 key, your endpoint and your link host's `/.well-known/assetlinks.json` against this app (contract B23). It
 makes one GET, never throws and prints each finding (logcat tag `System.out`), the same line as every Strait
 SDK. Call it off the main thread, in debug builds only.
@@ -485,8 +519,34 @@ real phone.
 
 ## User consent / opt-out
 
-If your app asks for consent first (for example under India's DPDP Act or a GDPR consent flow in the EU), call `strait.setEnabled(false)` until the person agrees: Strait then sends no open reports or events, does no install matching, and deletes reports waiting on the device. The choice is kept across launches in your `storage`; `setEnabled(true)` turns it back on (default: on) and `isEnabled()` reads it.
+If your app asks for consent first (for example under India's DPDP Act or a GDPR consent flow in the EU), create the client with `waitForConsent = true` and call `strait.setEnabled(true)` when the person agrees (contract B31):
+
+```kotlin
+val strait = StraitClient(StraitConfig(/* … */ storage = prefsStore, waitForConsent = true))
+strait.start(intent?.dataString)                         // nothing about the device is sent yet
+onConsentAnswer { agreed -> strait.setEnabled(agreed) }  // your consent screen; kept across launches
+```
+
+Until the answer, the SDK behaves exactly as switched off (below), and the first-launch install check waits: `setEnabled(true)` runs it then, so a person who agrees on the first screen still gets the deferred link. The answer is stored, so later launches start with it, and `setEnabled(false)` records a refusal or a withdrawal. Without `waitForConsent` the SDK starts on, and you can call `strait.setEnabled(false)` yourself; while off Strait sends no open reports or events, does no install matching, and deletes reports waiting on the device (and the install tap behind the day 1 / 7 / 30 "came back" notes, which then never resume). The choice is kept across launches in your `storage`; `setEnabled(true)` turns it back on (default: on) and `isEnabled()` reads it.
 Links that carry their own destination still open your screens. A Strait short link is looked up through the engine's `/v1/lookup`, which records nothing (no tap, no open, no tap id), so it still opens the right screen; only if that lookup fails (offline) does it come back `matched = false, reason = "disabled"`. Whether you need consent, and for what, is a question for your own legal advice.
+
+## Uninstall tracking (off by default)
+
+Strait can tell you which installs were removed, per link and campaign, through the `app.uninstalled` webhook. It is off until a workspace owner or admin turns it on with your Firebase service account (`PUT /v1/uninstall-tracking`). Then pass the app's FCM token every launch and whenever it changes:
+
+```kotlin
+FirebaseMessaging.getInstance().token.addOnSuccessListener { strait.setPushToken(it) }
+
+class MyMessagingService : FirebaseMessagingService() {
+    override fun onNewToken(token: String) = strait.setPushToken(token)
+    override fun onMessageReceived(m: RemoteMessage) {
+        if (isUninstallCheck(m.data)) return // Strait's daily silent check: show nothing
+        // your own messages
+    }
+}
+```
+
+The SDK sends the token at most once a day (or when it changes) with the install's tap, never while off; `setEnabled(false)` asks Strait to forget it. Strait then sends one data-only message a day at normal priority (data key `strait_uninstall_check`, nothing shown); when Google answers that the app is gone, the webhook goes out. Expect a delay of one to several days: a phone that stays offline is only found when it comes back.
 
 ## Lower-level helpers (signature only; the rest internal since 0.8.0)
 
@@ -511,10 +571,10 @@ App Link on your Strait host), shows the deferred link after an install and logs
 builds the SDK from this repo's source, and CI builds it on every pull request.
 
 1. `cp examples/android/strait.example.properties examples/android/strait.properties` and set your
-   publishable key (`st_pub_…`, Dashboard → Get started; the file is git-ignored) and `STRAIT_ENDPOINT`,
+   publishable key (`st_pub_…`, your developer page → Keys; the file is git-ignored) and `STRAIT_ENDPOINT`,
    your link domain (`https://<handle>.strait.link`); the App Links host in the manifest follows it. For
    the App Link to open the app, add `com.straitlink.example` and your debug key's SHA-256 in
-   **Dashboard → Apps & stores**.
+   **step 2 of your developer page**.
 2. `./gradlew -p examples/android installDebug` from the repo root, with a phone or emulator attached
    (JDK 17+, Android SDK).
 3. `adb shell am start -a android.intent.action.VIEW -d "straitsample://product/42"` shows the link on screen.

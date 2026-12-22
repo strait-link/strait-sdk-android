@@ -1,7 +1,30 @@
 # Changelog
 
-## 0.10.8 (10 Dec 2026)
+## 0.10.8 (22 Dec 2026)
 
+- Docs: iPhone install matching is live (proven on a real iPhone 13, iOS 26.1, 22 Dec 2026) and stays off by
+  default until the workspace owner switches it on. The README and AGENTS.md no longer call it opt-in or say the
+  real-iPhone run is pending. No code change.
+- Uninstall tracking (contract B33, shared-spec ADR 0017, engine ADR 0271; off until the workspace turns it on):
+  `setPushToken(token)` sends the app's FCM token to `POST /v1/push-token` with the install tap (on the executor), at
+  most once a day or when it changes, never while off; `setEnabled(false)` asks the engine to forget it
+  (`forget: true`). `isUninstallCheck(data)` / `UNINSTALL_CHECK_KEY` mark the daily silent data message.
+- `handlePushOpen(url, launched)` (contract B32, shared-spec ADR 0016, engine ADR 0270): call it from the Activity
+  your notification opens, with the push's link. It routes like any link and reports the open with route `push`
+  (`/v1/resolve` for a short link, else `/v1/open`; queued and retried like every open), joined to the link's tap.
+  `LinkRoute.PUSH` is new. Needs an engine with migration 0270 (an older engine records it as `app_link`).
+- `waitForConsent` (contract B31, shared-spec ADR 0015): `StraitConfig(…, waitForConsent = true)` starts the SDK
+  switched off until the app calls `setEnabled(true)` after the person agreed (DPDP / GDPR consent first). Until then no
+  open reports, events or install matching; links still route (short links through `/v1/lookup`, which records
+  nothing) and the first-launch install check waits for the answer. The answer is kept in `storage`. Default `false`
+  (added last, so Java callers of the `@JvmOverloads` constructor keep compiling).
+- GAP-16: `metaInstallReferrer` config + `metaInstallReferrerReader(context, metaAppId)`. Reads Meta's install referrer (Facebook, Instagram, Facebook Lite providers) on the install's first launch and sends it as `metaInstallReferrer` with the install, so an install from a Meta ad keeps its source (and, with the Install Referrer Decryption Key saved in Strait, its campaign). Needs three `<queries>` packages in the manifest. Engine ADR 0263.
+- "Came back" notes (contract B28, shared-spec ADR 0012): the SDK keeps the tap id of the link that brought the
+  install (`strait.installTap`, written once by the install's first open) and sends at most three notes per install,
+  ever: on day 1, 7 and 30 after the install, the first time the app starts or comes to the front that day
+  (`POST /v1/open {kind: "return", day, clickId, openId: "r<day>-<tap id>"}`, saved and retried like an open report).
+  No new identifier. Nothing while switched off; `setEnabled(false)` also deletes the install tap.
+  Feeds the dashboard's Came back D1 / D7 / D30 columns. Conformance vectors v17 (`returnNote`).
 - `doctor()` fixes point where a developer can act, in the V13 dashboard's words (shared-spec ADR 0002 amendment,
   10 Dec 2026): app IDs and fingerprints → "step 2 of your developer page or Settings › Your app and website"; the
   publishable key and link domain → "step 1 of your developer page"; a secret key in the app → revoke it in "Developer ›
