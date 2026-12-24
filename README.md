@@ -579,9 +579,11 @@ pass `androidPackage` to still open the store (the deep link is not kept then,
 
 ### Old Firebase page.link links (contract B22)
 
-Moving off Firebase Dynamic Links? People who already have your app can keep opening it from old
-`<x>.page.link` links, as long as Google keeps serving page.link's `assetlinks.json` (it still does today;
-nobody but Google controls page.link):
+Moving off Firebase Dynamic Links? Google shuts Firebase Dynamic Links down on 11 January 2027
+([Google's FAQ](https://firebase.google.com/support/dynamic-links-faq)), so export your links with Google Takeout
+before then. People who already have your app may keep opening it from old `<x>.page.link` links for as long as
+Google serves page.link's `assetlinks.json` (nobody but Google controls page.link, and it promises nothing after
+that date):
 
 1. Keep the page.link intent filter (`android:host="<x>.page.link"`, `autoVerify`) in your next app build.
 2. Add the host: `StraitConfig(…, linkHosts = listOf("<x>.page.link"))`.
